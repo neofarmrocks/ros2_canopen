@@ -255,6 +255,10 @@ public:
    */
   bool set_operation_mode(uint16_t mode, uint8_t channel = 0);
 
+  /// Ask for an operation mode without waiting (cia402_engine synced); the
+  /// switch waits for standstill on the CANopen thread. False if unsupported.
+  bool request_mode(uint16_t mode, uint8_t channel = 0);
+
   /**
    * @brief Service Callback to set profiled position mode
    *

@@ -50,6 +50,16 @@ struct SyncedMotorConfig
   uint32_t command_timeout_cycles{0};
   /// How long init, recover, enable and a mode switch wait for the drive.
   std::chrono::milliseconds wait_timeout{5000};
+  /// SYNC cycles a moving axis holds a mode switch back, without a command,
+  /// before switching anyway.
+  uint32_t mode_switch_wait_cycles{100};
+  /// |0x606C| above which the axis counts as moving (device units).
+  int32_t standstill_velocity{0};
+  /// Largest |0x6077| allowed (per mille of the rated torque), 0 for none: a
+  /// torque target is clamped to it, and an effort above it for
+  /// torque_limit_cycles SYNCs quick-stops the drive until a fault reset.
+  int32_t torque_limit{0};
+  uint32_t torque_limit_cycles{1};
 };
 
 /// A CiA 402 motor stepped once per SYNC on the CANopen thread (cia402_engine:
@@ -88,10 +98,11 @@ public:
   bool handleRecover() override;
   bool handleEnable() override;
   bool handleDisable() override;
+  bool requestMode(uint16_t mode) override;
 
   double get_position() const override;
   double get_speed() const override;
-  double get_effort() const override { return 0.0; }
+  double get_effort() const override;
 
   void set_diagnostic_status_msgs(std::shared_ptr<DiagnosticsCollector>, bool) override {}
 
@@ -110,6 +121,7 @@ private:
   {
     int32_t position{0};
     int32_t velocity{0};
+    int16_t effort{0};  ///< 0x6077 when mapped
     int8_t mode_display{0};
     bool armed{false};
     int applied_mode{-1};  ///< Request::mode the axis runs
@@ -139,6 +151,9 @@ private:
   cia402::CspCommandStream csp_;
   cia402::CommandWatch command_watch_{0};
   bool command_stale_{false};
+  cia402::ModeSwitchGate switch_gate_{0};
+  cia402::TorqueGuard torque_guard_{1};
+  bool torque_tripped_{false};
   cia402::Cia402Mode mode_;
   int applied_mode_{-1};
   uint16_t target_index_{0};
