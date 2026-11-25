@@ -25,6 +25,8 @@
 #include "canopen_ros2_control/cia402_system.hpp"
 #include <hardware_interface/types/hardware_interface_type_values.hpp>
 
+#include <algorithm>
+
 namespace
 {
 auto const kLogger = rclcpp::get_logger("Cia402System");
@@ -42,6 +44,17 @@ hardware_interface::CallbackReturn Cia402System::on_init(
   if (ret_val != hardware_interface::CallbackReturn::SUCCESS)
   {
     return ret_val;
+  }
+  for (const auto & joint : info_.joints)
+  {
+    for (const auto & interface :
+         {hardware_interface::HW_IF_POSITION, hardware_interface::HW_IF_VELOCITY,
+          hardware_interface::HW_IF_EFFORT})
+    {
+      const auto mode = joint.parameters.find(std::string(interface) + "_mode");
+      if (mode == joint.parameters.end()) continue;
+      claim_modes_[joint.name][interface] = static_cast<uint16_t>(std::stoi(mode->second));
+    }
   }
 
   return CallbackReturn::SUCCESS;
@@ -412,10 +425,64 @@ hardware_interface::return_type Cia402System::write(
   return hardware_interface::return_type::OK;
 }
 
-hardware_interface::return_type Cia402System::perform_command_mode_switch(
-  const std::vector<std::string> & /*start_interfaces*/,
+hardware_interface::return_type Cia402System::prepare_command_mode_switch(
+  const std::vector<std::string> & start_interfaces,
   const std::vector<std::string> & stop_interfaces)
 {
+  for (const auto & [joint, modes] : claim_modes_)
+  {
+    std::string held = claimed_[joint];
+    if (!held.empty() && std::count(stop_interfaces.begin(), stop_interfaces.end(), held) > 0)
+    {
+      held.clear();
+    }
+    for (const auto & [interface, mode] : modes)
+    {
+      const std::string name = joint + "/" + interface;
+      if (std::count(start_interfaces.begin(), start_interfaces.end(), name) == 0) continue;
+      if (!held.empty())
+      {
+        RCLCPP_ERROR(
+          kLogger, "%s: %s claimed while %s is: one mode at a time", joint.c_str(), name.c_str(),
+          held.c_str());
+        return hardware_interface::return_type::ERROR;
+      }
+      held = name;
+    }
+  }
+  return hardware_interface::return_type::OK;
+}
+
+hardware_interface::return_type Cia402System::perform_command_mode_switch(
+  const std::vector<std::string> & start_interfaces,
+  const std::vector<std::string> & stop_interfaces)
+{
+  auto drivers = device_container_->get_registered_drivers();
+  for (const auto & [joint, modes] : claim_modes_)
+  {
+    auto & held = claimed_[joint];
+    if (std::count(stop_interfaces.begin(), stop_interfaces.end(), held) > 0) held.clear();
+    for (const auto & [interface, mode] : modes)
+    {
+      const std::string name = joint + "/" + interface;
+      if (std::count(start_interfaces.begin(), start_interfaces.end(), name) == 0) continue;
+      held = name;
+      const auto & params = std::find_if(
+                              info_.joints.begin(), info_.joints.end(),
+                              [&joint](const auto & j) { return j.name == joint; })
+                              ->parameters;
+      const auto channel = params.find("channel");
+      const auto driver = std::static_pointer_cast<ros2_canopen::Cia402Driver>(
+        drivers[static_cast<uint8_t>(std::stoi(params.at("node_id")))]);
+      if (!driver->request_mode(
+            mode, channel == params.end() ? 0 : static_cast<uint8_t>(std::stoi(channel->second))))
+      {
+        RCLCPP_ERROR(kLogger, "%s: mode %u not available", joint.c_str(), mode);
+        return hardware_interface::return_type::ERROR;
+      }
+    }
+  }
+
   constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
   for (const auto & joint : info_.joints)
   {
