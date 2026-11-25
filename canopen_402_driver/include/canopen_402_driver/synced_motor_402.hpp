@@ -44,6 +44,10 @@ struct SyncedMotorConfig
   bool pp_handshake{true};
   /// Statusword bit 13 in PP and CSP latches a quick stop until a fault reset.
   bool following_error_stop{true};
+  /// Velocity and torque modes: SYNC cycles without a new setTarget before the
+  /// command is dropped (the drive would otherwise run on it after the control
+  /// loop stalled). 0: off.
+  uint32_t command_timeout_cycles{0};
   /// How long init, recover, enable and a mode switch wait for the drive.
   std::chrono::milliseconds wait_timeout{5000};
 };
@@ -133,6 +137,8 @@ private:
   // CANopen thread only.
   cia402::Cia402Axis axis_;
   cia402::CspCommandStream csp_;
+  cia402::CommandWatch command_watch_{0};
+  bool command_stale_{false};
   cia402::Cia402Mode mode_;
   int applied_mode_{-1};
   uint16_t target_index_{0};
