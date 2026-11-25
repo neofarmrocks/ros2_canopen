@@ -15,6 +15,8 @@
 #ifndef CANOPEN_CORE__NODE_CANOPEN_MASTER_HPP_
 #define CANOPEN_CORE__NODE_CANOPEN_MASTER_HPP_
 
+#include <pthread.h>
+#include <sched.h>
 #include <yaml-cpp/yaml.h>
 #include <atomic>
 #include <lely/coapp/master.hpp>
@@ -29,6 +31,7 @@
 #include <rclcpp/logging.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_lifecycle/lifecycle_node.hpp>
+#include <system_error>
 #include <thread>
 #include "canopen_core/detail/dcf_preprocessor.hpp"
 #include "canopen_core/master_error.hpp"
@@ -90,6 +93,8 @@ protected:
   uint32_t timeout_ = 2000;
 
   std::thread spinner_;
+  /// SCHED_FIFO priority of the lely loop thread, 1-99; 0: the default policy.
+  int rt_priority_{0};
 
 public:
   NodeCanopenMaster(NODETYPE * node)
@@ -201,6 +206,17 @@ public:
     }
     RCLCPP_INFO_STREAM(
       this->node_->get_logger(), "Master boot timeout set to " << this->timeout_ << "ms.");
+    // Every SYNC, PDO and CiA 402 step runs on the lely loop thread: on a busy
+    // host it needs a real-time priority to keep the SYNC period.
+    if (this->config_["rt_priority"])
+    {
+      const int priority = this->config_["rt_priority"].as<int>();
+      if (priority < 0 || priority > 99)
+      {
+        throw MasterException("Configure: rt_priority must be 0 (off) to 99");
+      }
+      this->rt_priority_ = priority;
+    }
   }
 
   /**
@@ -247,6 +263,25 @@ public:
     this->spinner_ = std::thread(
       [this]()
       {
+        if (this->rt_priority_ > 0)
+        {
+          sched_param param{};
+          param.sched_priority = this->rt_priority_;
+          const int rc = pthread_setschedparam(pthread_self(), SCHED_FIFO, &param);
+          if (rc != 0)
+          {
+            RCLCPP_WARN(
+              this->node_->get_logger(),
+              "lely loop stays unprioritized, SCHED_FIFO %d refused: %s (CAP_SYS_NICE or an "
+              "rtprio limit is needed)",
+              this->rt_priority_, std::generic_category().message(rc).c_str());
+          }
+          else
+          {
+            RCLCPP_INFO(
+              this->node_->get_logger(), "lely loop runs under SCHED_FIFO %d", this->rt_priority_);
+          }
+        }
         try
         {
           loop_->run();
