@@ -128,6 +128,14 @@ public:
   CANOPEN_ROS2_CONTROL__VISIBILITY_PUBLIC
   hardware_interface::return_type write(const rclcpp::Time & time, const rclcpp::Duration & period);
 
+  /// A released position, velocity or effort interface goes to NaN (no
+  /// command): a controller deactivated while its device stays armed leaves
+  /// its last value behind otherwise, and a velocity would keep running.
+  CANOPEN_ROS2_CONTROL__VISIBILITY_PUBLIC
+  hardware_interface::return_type perform_command_mode_switch(
+    const std::vector<std::string> & start_interfaces,
+    const std::vector<std::string> & stop_interfaces) override;
+
 protected:
   // can stuff
   // Map from (node_id, channel) to motor data for multi-channel support
