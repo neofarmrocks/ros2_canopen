@@ -60,9 +60,10 @@ struct MotorTriggerCommand
 
 struct MotorTarget : public MotorTriggerCommand
 {
-  double position_value;
-  double velocity_value;
-  double torque_value;
+  // NaN: no command until a controller writes one.
+  double position_value{std::numeric_limits<double>::quiet_NaN()};
+  double velocity_value{std::numeric_limits<double>::quiet_NaN()};
+  double torque_value{std::numeric_limits<double>::quiet_NaN()};
 };
 
 struct MotorNodeData
@@ -73,12 +74,16 @@ struct MotorNodeData
   double actual_effort;
   double present{0.0};  // booted, alive and a PDO received
   double armed{0.0};    // commands reach the device
+  double homing{0.0};   // outcome of the last homing (cia402::HomingResult)
 
   // basic control
   MotorTriggerCommand rearm;
   MotorTriggerCommand init;
   MotorTriggerCommand halt;
   MotorTriggerCommand recover;
+  // home on the current position so that it then reads home_offset (joint units)
+  MotorTriggerCommand home;
+  double home_offset{0.0};
 
   // mode control
   MotorTriggerCommand position_mode;
