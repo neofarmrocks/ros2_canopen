@@ -339,8 +339,11 @@ protected:
   //   on_sync_function_ = std::function<void()>();
   // }
 
+  std::mutex sync_mtx_;  // guards on_sync_function_: set from another thread
+
   void OnSync(uint8_t cnt, const time_point & t) noexcept override
   {
+    std::scoped_lock<std::mutex> lck(sync_mtx_);
     if (on_sync_function_ != nullptr)
     {
       try
@@ -721,12 +724,30 @@ public:
     return true;
   }
 
+  /// Run on_sync_function on the CANopen thread at every SYNC. It must not wait:
+  /// no SDO there, PDO-mapped objects only.
   void set_sync_function(std::function<void()> on_sync_function)
   {
+    std::scoped_lock<std::mutex> lck(sync_mtx_);
     on_sync_function_ = on_sync_function;
   }
 
-  void unset_sync_function() { on_sync_function_ = std::function<void()>(); }
+  void unset_sync_function()
+  {
+    std::scoped_lock<std::mutex> lck(sync_mtx_);
+    on_sync_function_ = std::function<void()>();
+  }
+
+  /// Whether index:subindex is in a PDO: one the device transmits (from_device)
+  /// or one it receives. Such objects are read and written without an SDO.
+  bool is_pdo_mapped(uint16_t index, uint8_t subindex, bool from_device) const
+  {
+    const auto object = pdo_map_->find(index);
+    if (object == pdo_map_->end()) return false;
+    const auto entry = object->second.find(subindex);
+    if (entry == object->second.end()) return false;
+    return from_device ? entry->second.is_tpdo : entry->second.is_rpdo;
+  }
 
   /**
    * @brief Request master to boot device
