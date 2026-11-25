@@ -15,7 +15,10 @@
 #ifndef CANOPEN_402_DRIVER__CIA402_MOTOR_HPP_
 #define CANOPEN_402_DRIVER__CIA402_MOTOR_HPP_
 
+#include <limits>
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "canopen_402_driver/base.hpp"
 #include "canopen_base_driver/diagnostic_collector.hpp"
@@ -54,6 +57,18 @@ public:
   /// Ask for a mode without waiting for it (cia402_engine synced). Unsupported
   /// by default: enterModeAndWait blocks.
   virtual bool requestMode(uint16_t /*mode*/) { return false; }
+
+  /// Joint interfaces beyond the CiA 402 ones, by name: the drive objects it
+  /// serves (sto, torque_limit) and its extension's. None by default.
+  virtual std::vector<std::string> stateChannels() const { return {}; }
+  virtual std::vector<std::string> commandChannels() const { return {}; }
+  /// NaN for a state it does not serve.
+  virtual double channelState(const std::string & /*name*/) const
+  {
+    return std::numeric_limits<double>::quiet_NaN();
+  }
+  /// False for a command it does not serve. NaN: uncommanded.
+  virtual bool setChannelCommand(const std::string & /*name*/, double /*value*/) { return false; }
 
   /// Device units.
   virtual double get_position() const = 0;
