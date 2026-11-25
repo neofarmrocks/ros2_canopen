@@ -401,6 +401,35 @@ hardware_interface::return_type Cia402System::write(
   return hardware_interface::return_type::OK;
 }
 
+hardware_interface::return_type Cia402System::perform_command_mode_switch(
+  const std::vector<std::string> & /*start_interfaces*/,
+  const std::vector<std::string> & stop_interfaces)
+{
+  constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+  for (const auto & joint : info_.joints)
+  {
+    const auto node_id = joint.parameters.find("node_id");
+    if (node_id == joint.parameters.end()) continue;
+    const auto channel = joint.parameters.find("channel");
+    auto & target = motor_data_[getMotorKey(
+                                  static_cast<uint8_t>(std::stoi(node_id->second)),
+                                  channel == joint.parameters.end()
+                                    ? 0
+                                    : static_cast<uint8_t>(std::stoi(channel->second)))]
+                      .target;
+    for (const auto & stopped : stop_interfaces)
+    {
+      if (stopped == joint.name + "/" + hardware_interface::HW_IF_POSITION)
+        target.position_value = kNaN;
+      else if (stopped == joint.name + "/" + hardware_interface::HW_IF_VELOCITY)
+        target.velocity_value = kNaN;
+      else if (stopped == joint.name + "/" + hardware_interface::HW_IF_EFFORT)
+        target.torque_value = kNaN;
+    }
+  }
+  return hardware_interface::return_type::OK;
+}
+
 void Cia402System::switchModes(
   uint id, uint channel, const std::shared_ptr<ros2_canopen::Cia402Driver> & driver)
 {
