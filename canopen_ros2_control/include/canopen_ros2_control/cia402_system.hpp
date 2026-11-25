@@ -53,9 +53,6 @@ struct MotorTriggerCommand
   }
 
   void set_response(bool response) { resp = response ? kResponseOk : kResponseFail; }
-  // The command running on its own thread (init, recover, mode switch, ...):
-  // write() never waits for the drive.
-  std::future<bool> pending;
 };
 
 struct MotorTarget : public MotorTriggerCommand
@@ -90,6 +87,12 @@ struct MotorNodeData
 
   // setpoint
   MotorTarget target;
+
+  // The blocking command (init, recover or a mode switch) running on its own
+  // thread, so write() never waits for the drive, and the command it answers.
+  // One at a time per motor: they all drive the same controlword.
+  std::future<bool> busy;
+  MotorTriggerCommand * busy_command{nullptr};
 };
 
 using namespace ros2_canopen;
@@ -152,22 +155,31 @@ private:
 
   void initDeviceContainer();
 
-  /// Answer c once its running command is done, then start f if c is commanded.
-  /// A command that arrives while one runs waits for it.
-  // Limit: one thread per command, a worker queue if commands become frequent.
-  template <typename F>
-  static void runAsync(MotorTriggerCommand & c, F && f)
+  /// Answer the motor's running command once it is done.
+  static void finishBusy(MotorNodeData & m)
   {
-    if (c.pending.valid())
+    if (m.busy.valid() && m.busy.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
     {
-      if (c.pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-      c.set_response(c.pending.get());
+      m.busy_command->set_response(m.busy.get());
+      m.busy_command = nullptr;
     }
-    if (c.is_commanded())
+  }
+
+  /// Start f on its own thread if c is commanded. A command arriving while
+  /// another runs on the same motor is refused, never queued nor run alongside.
+  // Limit: one thread per command, a worker if commands become frequent.
+  template <typename F>
+  static void runAsync(MotorNodeData & m, MotorTriggerCommand & c, F && f)
+  {
+    if (!c.is_commanded()) return;
+    if (m.busy.valid())
     {
-      c.resp = std::numeric_limits<double>::quiet_NaN();
-      c.pending = std::async(std::launch::async, std::forward<F>(f));
+      c.set_response(false);
+      return;
     }
+    c.resp = std::numeric_limits<double>::quiet_NaN();
+    m.busy_command = &c;
+    m.busy = std::async(std::launch::async, std::forward<F>(f));
   }
 };
 
