@@ -125,6 +125,7 @@ public:
   bool handleHome(double offset) override;
   bool requestMode(uint16_t mode) override;
   uint8_t homingResult() const override;
+  uint16_t statusword() const override;
 
   std::vector<std::string> stateChannels() const override;
   std::vector<std::string> commandChannels() const override;
@@ -160,6 +161,7 @@ private:
     int32_t velocity{0};
     int16_t effort{0};  ///< 0x6077 when mapped
     int8_t mode_display{0};
+    uint16_t statusword{0};
     bool armed{false};
     int applied_mode{-1};      ///< Request::mode the axis runs
     int8_t operating_mode{0};  ///< 0x6060 of the mode the axis runs, not homing's 6
