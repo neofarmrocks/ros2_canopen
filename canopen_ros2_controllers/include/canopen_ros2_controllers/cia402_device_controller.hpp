@@ -41,6 +41,8 @@ enum Cia402CommandInterfaces
   CYCLIC_POSITION_MODE_FBK,
   INTERPOLATED_POSITION_MODE_CMD,
   INTERPOLATED_POSITION_MODE_FBK,
+  REARM_CMD,
+  REARM_FBK,
 };
 
 enum Cia402StateInterfaces
@@ -134,6 +136,7 @@ protected:
   }
 
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr handle_init_service_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr handle_rearm_service_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr handle_halt_service_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr handle_recover_service_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr handle_set_mode_position_service_;
