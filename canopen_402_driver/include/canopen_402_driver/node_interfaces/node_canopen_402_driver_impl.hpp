@@ -631,9 +631,11 @@ void NodeCanopen402Driver<NODETYPE>::add_to_master()
     motors.push_back(motor);
     channels_[ch].motor = motor;
   }
+  // Replaces the io channels' own step (proxy add_to_master): stepped here too.
   this->lely_driver_->set_sync_function(
-    [motors]()
+    [motors, io = this->io_]()
     {
+      if (io) io->step();
       for (const auto & motor : motors)
       {
         motor->step();
