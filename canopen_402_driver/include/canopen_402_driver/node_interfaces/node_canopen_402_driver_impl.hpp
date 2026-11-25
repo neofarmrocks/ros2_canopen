@@ -552,6 +552,7 @@ void NodeCanopen402Driver<NODETYPE>::add_to_master()
   synced_config.max_step = read("max_step", int32_t{0});
   synced_config.pp_handshake = read("pp_handshake", true);
   synced_config.following_error_stop = read("following_error_stop", true);
+  synced_config.command_timeout_cycles = read("command_timeout_cycles", uint32_t{0});
   std::vector<std::shared_ptr<SyncedMotor402>> motors;
   for (uint8_t ch = 0; ch < num_channels_; ++ch)
   {
