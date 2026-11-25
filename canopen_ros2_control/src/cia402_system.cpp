@@ -476,6 +476,7 @@ hardware_interface::return_type Cia402System::read(
 hardware_interface::return_type Cia402System::write(
   const rclcpp::Time & time, const rclcpp::Duration & period)
 {
+  write_gpios();
   auto drivers = device_container_->get_registered_drivers();
 
   // Process NMT commands per node (not per channel)
