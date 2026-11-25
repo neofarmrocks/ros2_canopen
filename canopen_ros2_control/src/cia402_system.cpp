@@ -348,9 +348,12 @@ hardware_interface::return_type Cia402System::write(
       motor.rearm.set_response(motion_controller_driver->is_armed());
     }
 
-    // initialisation, halt, recover and mode switching run on their own thread
-    handleInit(node_id, channel, motion_controller_driver);
+    // init, recover and mode switches run on their own thread, one at a time;
+    // halt does not block (it sets the quick stop request): it runs here, before
+    // and regardless of a running command, so nothing delays a stop.
+    finishBusy(motor);
     handleHalt(node_id, channel, motion_controller_driver);
+    handleInit(node_id, channel, motion_controller_driver);
     handleRecover(node_id, channel, motion_controller_driver);
     switchModes(node_id, channel, motion_controller_driver);
 
@@ -404,27 +407,33 @@ void Cia402System::switchModes(
   auto motor_key = getMotorKey(id, channel);
 
   runAsync(
-    motor_data_[motor_key].position_mode, [driver, channel]()
+    motor_data_[motor_key], motor_data_[motor_key].position_mode,
+    [driver, channel]()
     { return driver->set_operation_mode(MotorBase::Profiled_Position, channel); });
 
   runAsync(
-    motor_data_[motor_key].cyclic_position_mode, [driver, channel]()
+    motor_data_[motor_key], motor_data_[motor_key].cyclic_position_mode,
+    [driver, channel]()
     { return driver->set_operation_mode(MotorBase::Cyclic_Synchronous_Position, channel); });
 
   runAsync(
-    motor_data_[motor_key].velocity_mode, [driver, channel]()
+    motor_data_[motor_key], motor_data_[motor_key].velocity_mode,
+    [driver, channel]()
     { return driver->set_operation_mode(MotorBase::Profiled_Velocity, channel); });
 
   runAsync(
-    motor_data_[motor_key].cyclic_velocity_mode, [driver, channel]()
+    motor_data_[motor_key], motor_data_[motor_key].cyclic_velocity_mode,
+    [driver, channel]()
     { return driver->set_operation_mode(MotorBase::Cyclic_Synchronous_Velocity, channel); });
 
   runAsync(
-    motor_data_[motor_key].torque_mode, [driver, channel]()
+    motor_data_[motor_key], motor_data_[motor_key].torque_mode,
+    [driver, channel]()
     { return driver->set_operation_mode(MotorBase::Profiled_Torque, channel); });
 
   runAsync(
-    motor_data_[motor_key].interpolated_position_mode, [driver, channel]()
+    motor_data_[motor_key], motor_data_[motor_key].interpolated_position_mode,
+    [driver, channel]()
     { return driver->set_operation_mode(MotorBase::Interpolated_Position, channel); });
 }
 
@@ -433,7 +442,8 @@ void Cia402System::handleInit(
 {
   auto motor_key = getMotorKey(id, channel);
   runAsync(
-    motor_data_[motor_key].init, [driver, channel]() { return driver->init_motor(channel); });
+    motor_data_[motor_key], motor_data_[motor_key].init,
+    [driver, channel]() { return driver->init_motor(channel); });
 }
 
 void Cia402System::handleRecover(
@@ -441,15 +451,15 @@ void Cia402System::handleRecover(
 {
   auto motor_key = getMotorKey(id, channel);
   runAsync(
-    motor_data_[motor_key].recover, [driver, channel]() { return driver->recover_motor(channel); });
+    motor_data_[motor_key], motor_data_[motor_key].recover,
+    [driver, channel]() { return driver->recover_motor(channel); });
 }
 
 void Cia402System::handleHalt(
   uint id, uint channel, const std::shared_ptr<ros2_canopen::Cia402Driver> & driver)
 {
-  auto motor_key = getMotorKey(id, channel);
-  runAsync(
-    motor_data_[motor_key].halt, [driver, channel]() { return driver->halt_motor(channel); });
+  auto & halt = motor_data_[getMotorKey(id, channel)].halt;
+  if (halt.is_commanded()) halt.set_response(driver->halt_motor(channel));
 }
 
 }  // namespace canopen_ros2_control
