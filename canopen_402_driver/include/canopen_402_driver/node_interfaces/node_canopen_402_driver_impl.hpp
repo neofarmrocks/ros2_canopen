@@ -22,8 +22,10 @@
 #include <sys/types.h>
 #include "canopen_402_driver/node_interfaces/node_canopen_402_driver.hpp"
 #include "canopen_core/driver_error.hpp"
+#include "pluginlib/class_loader.hpp"
 
 #include <limits>
+#include <map>
 #include <optional>
 
 using namespace ros2_canopen::node_interfaces;
@@ -587,6 +589,40 @@ void NodeCanopen402Driver<NODETYPE>::add_to_master()
     c.max = get("max", uint32_t{0xFFFF});
     c.rated_torque = get("rated_torque", uint32_t{0});
     c.fallback = get("fallback", std::numeric_limits<double>::quiet_NaN());
+  }
+  // A manufacturer mode, run by a plugin: extension: {plugin, params}.
+  if (const auto extension = config["extension"])
+  {
+    if (config["operation_mode"] || num_channels_ != 1)
+    {
+      throw std::runtime_error(
+        "extension: its mode replaces operation_mode, on a device of one channel");
+    }
+    const auto plugin = extension["plugin"].template as<std::string>();
+    auto loader = std::make_shared<pluginlib::ClassLoader<DriveExtension>>(
+      "canopen_402_driver", "ros2_canopen::DriveExtension");
+    std::shared_ptr<DriveExtension> instance = loader->createSharedInstance(plugin);
+    std::map<std::string, std::string> params;
+    for (const auto & entry : extension["params"])
+    {
+      params[entry.first.template as<std::string>()] = entry.second.template as<std::string>();
+    }
+    // 0x1006, the master's SYNC period (us).
+    const auto period_us = this->master_->template Read<uint32_t>(0x1006, 0);
+    const auto logger = this->node_->get_logger();
+    instance->configure(
+      period_us > 0 ? period_us * 1e-6 : 0.01, params,
+      [logger](ExtensionLogLevel level, const std::string & text)
+      {
+        if (level == ExtensionLogLevel::Error)
+          RCLCPP_ERROR(logger, "%s", text.c_str());
+        else if (level == ExtensionLogLevel::Warn)
+          RCLCPP_WARN(logger, "%s", text.c_str());
+        else
+          RCLCPP_INFO(logger, "%s", text.c_str());
+      });
+    synced_config.extension_library = loader;
+    synced_config.extension = instance;
   }
   std::vector<std::shared_ptr<SyncedMotor402>> motors;
   for (uint8_t ch = 0; ch < num_channels_; ++ch)
