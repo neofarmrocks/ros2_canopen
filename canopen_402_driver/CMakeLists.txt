@@ -25,6 +25,7 @@ add_library(lely_motion_controller_bridge
   src/cia402_axis.cpp
   src/synced_motor_402.cpp
   src/home_on_current_position.cpp
+  src/drive_objects.cpp
 )
 target_compile_features(lely_motion_controller_bridge PUBLIC c_std_99 cxx_std_17)  # Require C99 and C++17
 target_compile_options(lely_motion_controller_bridge PUBLIC -Wl,--no-undefined)
