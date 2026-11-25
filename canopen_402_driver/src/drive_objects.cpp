@@ -69,6 +69,7 @@ bool StoMonitor::take_fault_reset(bool enable_wanted, bool armed)
 
 uint16_t TorqueLimitWriter::value(double limit) const
 {
+  if (std::isnan(limit)) limit = config_.fallback;
   const double raw = limit * 1e3 / config_.rated_torque * config_.full_scale;
   const double max = static_cast<double>(config_.max);
   return static_cast<uint16_t>(std::isfinite(raw) ? std::clamp(std::round(raw), 0.0, max) : max);
