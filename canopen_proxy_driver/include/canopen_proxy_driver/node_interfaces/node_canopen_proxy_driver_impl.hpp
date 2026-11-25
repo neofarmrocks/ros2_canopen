@@ -109,6 +109,24 @@ void NodeCanopenProxyDriver<rclcpp_lifecycle::LifecycleNode>::init(bool called_f
 }
 
 template <class NODETYPE>
+void NodeCanopenProxyDriver<NODETYPE>::add_to_master()
+{
+  NodeCanopenBaseDriver<NODETYPE>::add_to_master();
+  if (!this->config_["channels"]) return;
+  io_ = std::make_shared<IoChannels>(this->lely_driver_, this->config_["channels"]);
+  auto io = io_;
+  this->lely_driver_->set_sync_function([io]() { io->step(); });
+}
+
+template <class NODETYPE>
+void NodeCanopenProxyDriver<NODETYPE>::deactivate(bool called_from_base)
+{
+  // Before the base drops the bridge: no step runs on a bridge being reset.
+  if (io_ && this->lely_driver_) this->lely_driver_->unset_sync_function();
+  NodeCanopenBaseDriver<NODETYPE>::deactivate(called_from_base);
+}
+
+template <class NODETYPE>
 void NodeCanopenProxyDriver<NODETYPE>::on_nmt(canopen::NmtState nmt_state)
 {
   if (this->activated_.load())
