@@ -89,6 +89,7 @@ public:
   double input(const std::string & name) const;
   bool has_input(const std::string & name) const;
   bool has_output(const std::string & name) const;
+  bool has_outputs() const { return !outputs_.empty(); }
 
 private:
   /// An object the outputs write, and the value last composed for it.
