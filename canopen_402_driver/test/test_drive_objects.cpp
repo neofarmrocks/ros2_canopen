@@ -146,6 +146,15 @@ TEST(TorqueLimitWriter, ScalesNewtonMetresToTheObject)
   EXPECT_EQ(w.value(std::numeric_limits<double>::infinity()), 65000);
 }
 
+TEST(TorqueLimitWriter, UncommandedWritesTheFallback)
+{
+  auto c = acu_limit();
+  c.fallback = 1.91;
+  TorqueLimitWriter w(c);
+  EXPECT_EQ(w.value(kNaN), 5000);
+  EXPECT_EQ(w.value(3.82), 10000) << "a command overrides it";
+}
+
 TEST(TorqueLimitWriter, WritesOnChangeOneAtATime)
 {
   TorqueLimitWriter w(acu_limit());

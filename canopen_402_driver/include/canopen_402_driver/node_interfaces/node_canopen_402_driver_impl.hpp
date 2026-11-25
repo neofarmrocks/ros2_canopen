@@ -23,6 +23,7 @@
 #include "canopen_402_driver/node_interfaces/node_canopen_402_driver.hpp"
 #include "canopen_core/driver_error.hpp"
 
+#include <limits>
 #include <optional>
 
 using namespace ros2_canopen::node_interfaces;
@@ -585,6 +586,7 @@ void NodeCanopen402Driver<NODETYPE>::add_to_master()
     c.full_scale = get("full_scale", uint32_t{1000});
     c.max = get("max", uint32_t{0xFFFF});
     c.rated_torque = get("rated_torque", uint32_t{0});
+    c.fallback = get("fallback", std::numeric_limits<double>::quiet_NaN());
   }
   std::vector<std::shared_ptr<SyncedMotor402>> motors;
   for (uint8_t ch = 0; ch < num_channels_; ++ch)

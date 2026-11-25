@@ -16,6 +16,7 @@
 #define CANOPEN_402_DRIVER__DRIVE_OBJECTS_HPP_
 
 #include <cstdint>
+#include <limits>
 #include <optional>
 
 namespace ros2_canopen
@@ -81,8 +82,10 @@ struct TorqueLimitConfig
   uint16_t index{0};  ///< 0: no torque limit object
   uint8_t sub_index{0};
   uint32_t full_scale{1000};  ///< the value that means the rated torque
-  uint32_t max{0xFFFF};       ///< written when no limit is commanded
-  uint32_t rated_torque{0};   ///< mN·m
+  uint32_t max{0xFFFF};
+  uint32_t rated_torque{0};  ///< mN·m
+  /// N·m, written while no limit is commanded; NaN: max.
+  double fallback{std::numeric_limits<double>::quiet_NaN()};
 };
 
 /// Writes the commanded limit when it changes, and again after the device was
@@ -93,7 +96,7 @@ public:
   explicit TorqueLimitWriter(const TorqueLimitConfig & config) : config_(config) {}
 
   bool configured() const { return config_.index != 0; }
-  /// The object value for a limit in N·m; NaN or infinite: max.
+  /// The object value for a limit in N·m; NaN: the fallback; infinite: max.
   uint16_t value(double limit) const;
   /// One SYNC. \return the value to write now; generation() names the write
   std::optional<uint16_t> step(bool present, double limit);
