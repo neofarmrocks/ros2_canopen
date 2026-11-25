@@ -112,7 +112,8 @@ template <class NODETYPE>
 void NodeCanopenProxyDriver<NODETYPE>::add_to_master()
 {
   NodeCanopenBaseDriver<NODETYPE>::add_to_master();
-  if (!this->config_["channels"]) return;
+  // A map of io channels; a sequence is canopen_402_driver's per-axis settings.
+  if (!this->config_["channels"] || !this->config_["channels"].IsMap()) return;
   io_ = std::make_shared<IoChannels>(this->lely_driver_, this->config_["channels"]);
   auto io = io_;
   this->lely_driver_->set_sync_function([io]() { io->step(); });
