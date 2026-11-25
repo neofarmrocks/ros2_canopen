@@ -45,6 +45,10 @@ public:
   virtual bool handleEnable() = 0;
   virtual bool handleDisable() = 0;
 
+  /// Ask for a mode without waiting for it (cia402_engine synced). Unsupported
+  /// by default: enterModeAndWait blocks.
+  virtual bool requestMode(uint16_t /*mode*/) { return false; }
+
   /// Device units.
   virtual double get_position() const = 0;
   virtual double get_speed() const = 0;
