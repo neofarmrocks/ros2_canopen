@@ -114,6 +114,8 @@ public:
    *
    */
   bool handleInit();
+  /// Set the PDO-mapped targets to the actual position, velocity and torque 0.
+  void resetTargets();
   /**
    * @brief Read objects of the drive
    *
