@@ -37,6 +37,7 @@ constexpr uint16_t kModesOfOperation = 0x6060;
 constexpr uint16_t kModesOfOperationDisplay = 0x6061;
 constexpr uint16_t kPositionActual = 0x6064;
 constexpr uint16_t kVelocityActual = 0x606C;
+constexpr uint16_t kTorqueActual = 0x6077;
 constexpr uint16_t kTargetTorque = 0x6071;
 constexpr uint16_t kTargetPosition = 0x607A;
 constexpr uint16_t kTargetVelocity = 0x60FF;
@@ -140,6 +141,8 @@ SyncedMotor402::SyncedMotor402(
     config.enable_timeout_cycles, config.pp_handshake, mode_, max_step_for(mode_, config.max_step),
     0, config.stop_cycles, config.following_error_stop);
   std::tie(target_index_, target_sub_) = target_object(mode_);
+  switch_gate_ = cia402::ModeSwitchGate(config.mode_switch_wait_cycles);
+  torque_guard_ = cia402::TorqueGuard(config.torque_limit_cycles);
 }
 
 bool SyncedMotor402::mapped_from_device(uint16_t base, uint8_t sub) const
@@ -169,16 +172,6 @@ void SyncedMotor402::step()
     r = request_;
   }
 
-  if (r.mode >= 0 && r.mode != applied_mode_)
-  {
-    // enterModeAndWait checked it is supported.
-    mode_ = *to_mode(static_cast<uint16_t>(r.mode));
-    axis_.set_mode(mode_, max_step_for(mode_, config_.max_step));
-    std::tie(target_index_, target_sub_) = target_object(mode_);
-    applied_mode_ = r.mode;
-    command_watch_.reset();
-  }
-
   cia402::Cia402Input in;
   in.statusword = driver_->universal_get_value<uint16_t>(index(kStatusword), 0);
   in.mode_display = driver_->universal_get_value<int8_t>(index(kModesOfOperationDisplay), 0);
@@ -186,11 +179,43 @@ void SyncedMotor402::step()
   const int32_t velocity = mapped_from_device(kVelocityActual)
                              ? driver_->universal_get_value<int32_t>(index(kVelocityActual), 0)
                              : 0;
+  const int16_t effort = mapped_from_device(kTorqueActual)
+                           ? driver_->universal_get_value<int16_t>(index(kTorqueActual), 0)
+                           : 0;
+  const bool operating =
+    armed && cia402::decode_statusword(in.statusword) == cia402::Cia402State::OperationEnabled;
+
+  // Not on a moving axis: the mode left first runs without a command (a
+  // velocity drive ramps to 0, a position drive holds), and the switch waits
+  // for standstill. Bench, ACU: switched at 0.02 m/s, the
+  // drive was pulled back 1.2 mm onto the new controller's first target.
+  const auto gate = switch_gate_.step(
+    r.mode >= 0 && r.mode != applied_mode_,
+    operating && std::abs(velocity) > config_.standstill_velocity);
+  if (gate == cia402::ModeSwitchGate::Step::SwitchMoving)
+  {
+    RCLCPP_WARN(
+      rclcpp::get_logger("canopen_402_driver"),
+      "Still moving %u SYNC cycles after a mode switch was asked: switching anyway",
+      config_.mode_switch_wait_cycles);
+  }
+  if (
+    gate == cia402::ModeSwitchGate::Step::Switch ||
+    gate == cia402::ModeSwitchGate::Step::SwitchMoving)
+  {
+    // requestMode and enterModeAndWait checked it is supported.
+    mode_ = *to_mode(static_cast<uint16_t>(r.mode));
+    axis_.set_mode(mode_, max_step_for(mode_, config_.max_step));
+    std::tie(target_index_, target_sub_) = target_object(mode_);
+    applied_mode_ = r.mode;
+    command_watch_.reset();
+  }
   in.armed = armed;
   in.enable = r.enable;
   in.quick_stop = r.quick_stop;
   in.fault_reset_count = r.fault_reset_count;
-  in.has_target = std::isfinite(r.target);
+  // While the mode left stops, the command is already the next mode's.
+  in.has_target = std::isfinite(r.target) && gate != cia402::ModeSwitchGate::Step::Wait;
   // A velocity or a torque is replayed every SYNC: one the control loop stopped
   // renewing is dropped until the next write.
   if (
@@ -213,7 +238,25 @@ void SyncedMotor402::step()
                          ? csp_.target(in.has_target, target, r.write_count)
                          : target;
   in.target_velocity = target;
-  in.target_torque = in.has_target ? saturate<int16_t>(r.target) : 0;
+  // A torque command is bounded by the limit rather than stopped by it.
+  const double torque_limit =
+    config_.torque_limit > 0 ? config_.torque_limit : std::numeric_limits<double>::quiet_NaN();
+  in.target_torque =
+    in.has_target
+      ? saturate<int16_t>(
+          config_.torque_limit > 0 ? std::clamp(r.target, -torque_limit, torque_limit) : r.target)
+      : 0;
+  const bool torque_tripped =
+    torque_guard_.step(operating, effort, torque_limit, r.fault_reset_count);
+  if (torque_tripped && !torque_tripped_)
+  {
+    RCLCPP_ERROR(
+      rclcpp::get_logger("canopen_402_driver"),
+      "Effort %d above its limit %d (0x6077): quick stop until a fault reset", effort,
+      config_.torque_limit);
+  }
+  torque_tripped_ = torque_tripped;
+  in.external_stop = torque_tripped;
 
   const cia402::Cia402Output out = axis_.step(in);
 
@@ -234,6 +277,7 @@ void SyncedMotor402::step()
     std::scoped_lock lock(mutex_);
     feedback_.position = in.actual_position;
     feedback_.velocity = velocity;
+    feedback_.effort = effort;
     feedback_.mode_display = in.mode_display;
     feedback_.armed = armed;
     feedback_.applied_mode = applied_mode_;
@@ -336,6 +380,20 @@ double SyncedMotor402::get_speed() const
 {
   std::scoped_lock lock(mutex_);
   return feedback_.velocity;
+}
+
+double SyncedMotor402::get_effort() const
+{
+  std::scoped_lock lock(mutex_);
+  return feedback_.effort;
+}
+
+bool SyncedMotor402::requestMode(uint16_t mode)
+{
+  if (!isModeSupported(mode)) return false;
+  std::scoped_lock lock(mutex_);
+  request_.mode = mode;
+  return true;
 }
 
 }  // namespace ros2_canopen

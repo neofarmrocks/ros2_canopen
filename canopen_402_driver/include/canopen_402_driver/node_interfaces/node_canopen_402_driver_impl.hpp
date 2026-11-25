@@ -553,6 +553,10 @@ void NodeCanopen402Driver<NODETYPE>::add_to_master()
   synced_config.pp_handshake = read("pp_handshake", true);
   synced_config.following_error_stop = read("following_error_stop", true);
   synced_config.command_timeout_cycles = read("command_timeout_cycles", uint32_t{0});
+  synced_config.mode_switch_wait_cycles = read("mode_switch_wait_cycles", uint32_t{100});
+  synced_config.standstill_velocity = read("standstill_velocity", int32_t{0});
+  synced_config.torque_limit = read("torque_limit", int32_t{0});
+  synced_config.torque_limit_cycles = read("torque_limit_cycles", uint32_t{1});
   std::vector<std::shared_ptr<SyncedMotor402>> motors;
   for (uint8_t ch = 0; ch < num_channels_; ++ch)
   {
@@ -753,6 +757,16 @@ bool NodeCanopen402Driver<NODETYPE>::halt_motor(uint8_t channel)
   {
     return false;
   }
+}
+
+template <class NODETYPE>
+bool NodeCanopen402Driver<NODETYPE>::request_mode(uint16_t mode, uint8_t channel)
+{
+  if (!this->activated_.load() || channel >= channels_.size() || !channels_[channel].motor)
+  {
+    return false;
+  }
+  return channels_[channel].motor->requestMode(mode);
 }
 
 template <class NODETYPE>
