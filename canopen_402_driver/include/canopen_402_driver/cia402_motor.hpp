@@ -58,6 +58,9 @@ public:
   /// by default: enterModeAndWait blocks.
   virtual bool requestMode(uint16_t /*mode*/) { return false; }
 
+  /// The last statusword (0x6041) sampled; 0 when unsupported.
+  virtual uint16_t statusword() const { return 0; }
+
   /// Joint interfaces beyond the CiA 402 ones, by name: the drive objects it
   /// serves (sto, torque_limit) and its extension's. None by default.
   virtual std::vector<std::string> stateChannels() const { return {}; }
