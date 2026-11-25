@@ -1,0 +1,320 @@
+//    Copyright 2026 Les Fermes Debout
+//
+//    Licensed under the Apache License, Version 2.0 (the "License");
+//    you may not use this file except in compliance with the License.
+//    You may obtain a copy of the License at
+//
+//        http://www.apache.org/licenses/LICENSE-2.0
+//
+//    Unless required by applicable law or agreed to in writing, software
+//    distributed under the License is distributed on an "AS IS" BASIS,
+//    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//    See the License for the specific language governing permissions and
+//    limitations under the License.
+
+#include "canopen_402_driver/synced_motor_402.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+#include <utility>
+
+namespace ros2_canopen
+{
+
+namespace
+{
+constexpr uint16_t kControlword = 0x6040;
+constexpr uint16_t kStatusword = 0x6041;
+constexpr uint16_t kModesOfOperation = 0x6060;
+constexpr uint16_t kModesOfOperationDisplay = 0x6061;
+constexpr uint16_t kPositionActual = 0x6064;
+constexpr uint16_t kVelocityActual = 0x606C;
+constexpr uint16_t kTargetTorque = 0x6071;
+constexpr uint16_t kTargetPosition = 0x607A;
+constexpr uint16_t kTargetVelocity = 0x60FF;
+constexpr uint16_t kInterpolationData = 0x60C1;
+
+std::optional<cia402::Cia402Mode> to_mode(uint16_t mode)
+{
+  switch (mode)
+  {
+    case MotorBase::Profiled_Position:
+      return cia402::Cia402Mode::Position;
+    case MotorBase::Profiled_Velocity:
+      return cia402::Cia402Mode::Velocity;
+    case MotorBase::Profiled_Torque:
+      return cia402::Cia402Mode::Torque;
+    case MotorBase::Interpolated_Position:
+      return cia402::Cia402Mode::InterpolatedPosition;
+    case MotorBase::Cyclic_Synchronous_Position:
+      return cia402::Cia402Mode::CyclicPosition;
+    case MotorBase::Cyclic_Synchronous_Velocity:
+      return cia402::Cia402Mode::CyclicVelocity;
+    case MotorBase::Cyclic_Synchronous_Torque:
+      return cia402::Cia402Mode::CyclicTorque;
+    default:
+      return std::nullopt;
+  }
+}
+
+/// The target object (index, subindex) of a mode.
+std::pair<uint16_t, uint8_t> target_object(cia402::Cia402Mode mode)
+{
+  if (mode == cia402::Cia402Mode::InterpolatedPosition) return {kInterpolationData, 1};
+  if (cia402::velocity_mode(mode)) return {kTargetVelocity, 0};
+  if (cia402::torque_mode(mode)) return {kTargetTorque, 0};
+  return {kTargetPosition, 0};
+}
+
+/// The step cap applies to the modes the drive does not ramp.
+int32_t max_step_for(cia402::Cia402Mode mode, int32_t max_step)
+{
+  const bool capped =
+    cia402::streamed_position_mode(mode) || mode == cia402::Cia402Mode::CyclicVelocity;
+  return capped ? max_step : 0;
+}
+
+std::string hex(uint16_t index)
+{
+  char text[8];
+  std::snprintf(text, sizeof(text), "0x%04X", index);
+  return text;
+}
+
+template <typename T>
+T saturate(double value)
+{
+  const double low = static_cast<double>(std::numeric_limits<T>::min());
+  const double high = static_cast<double>(std::numeric_limits<T>::max());
+  return static_cast<T>(std::lround(std::clamp(value, low, high)));
+}
+}  // namespace
+
+SyncedMotor402::SyncedMotor402(
+  std::shared_ptr<LelyDriverBridge> driver, const SyncedMotorConfig & config, uint8_t channel)
+: driver_(std::move(driver)),
+  config_(config),
+  channel_offset_(static_cast<uint16_t>(channel) * 0x800),
+  axis_(config.enable_timeout_cycles, config.pp_handshake)
+{
+  const auto mode = to_mode(config.initial_mode);
+  if (!mode)
+  {
+    throw std::runtime_error(
+      "cia402_engine synced: mode " + std::to_string(config.initial_mode) + " not supported");
+  }
+  // Read and written on the CANopen thread: an SDO there would wait on itself.
+  for (const auto object : {kStatusword, kModesOfOperationDisplay, kPositionActual})
+  {
+    if (!mapped_from_device(object))
+    {
+      throw std::runtime_error(
+        "cia402_engine synced: object " + hex(index(object)) + " must be in a TPDO of the device");
+    }
+  }
+  for (const auto object : {kControlword, kModesOfOperation})
+  {
+    if (!mapped_to_device(object))
+    {
+      throw std::runtime_error(
+        "cia402_engine synced: object " + hex(index(object)) + " must be in an RPDO of the device");
+    }
+  }
+  if (!isModeSupported(config.initial_mode))
+  {
+    throw std::runtime_error(
+      "cia402_engine synced: the target of mode " + std::to_string(config.initial_mode) +
+      " must be in an RPDO of the device");
+  }
+  mode_ = *mode;
+  axis_ = cia402::Cia402Axis(
+    config.enable_timeout_cycles, config.pp_handshake, mode_, max_step_for(mode_, config.max_step),
+    0, config.stop_cycles, config.following_error_stop);
+  std::tie(target_index_, target_sub_) = target_object(mode_);
+}
+
+bool SyncedMotor402::mapped_from_device(uint16_t base, uint8_t sub) const
+{
+  return driver_->is_pdo_mapped(index(base), sub, true);
+}
+
+bool SyncedMotor402::mapped_to_device(uint16_t base, uint8_t sub) const
+{
+  return driver_->is_pdo_mapped(index(base), sub, false);
+}
+
+void SyncedMotor402::step()
+{
+  const bool armed = driver_->is_armed();
+  Request r;
+  {
+    std::scoped_lock lock(mutex_);
+    if (!armed)
+    {
+      // A loss drops the enable request and the target: a re-armed drive waits
+      // for an init, and then for a new command.
+      request_.enable = false;
+      request_.quick_stop = false;
+      request_.target = std::numeric_limits<double>::quiet_NaN();
+    }
+    r = request_;
+  }
+
+  if (r.mode >= 0 && r.mode != applied_mode_)
+  {
+    // enterModeAndWait checked it is supported.
+    mode_ = *to_mode(static_cast<uint16_t>(r.mode));
+    axis_.set_mode(mode_, max_step_for(mode_, config_.max_step));
+    std::tie(target_index_, target_sub_) = target_object(mode_);
+    applied_mode_ = r.mode;
+  }
+
+  cia402::Cia402Input in;
+  in.statusword = driver_->universal_get_value<uint16_t>(index(kStatusword), 0);
+  in.mode_display = driver_->universal_get_value<int8_t>(index(kModesOfOperationDisplay), 0);
+  in.actual_position = driver_->universal_get_value<int32_t>(index(kPositionActual), 0);
+  const int32_t velocity = mapped_from_device(kVelocityActual)
+                             ? driver_->universal_get_value<int32_t>(index(kVelocityActual), 0)
+                             : 0;
+  in.armed = armed;
+  in.enable = r.enable;
+  in.quick_stop = r.quick_stop;
+  in.fault_reset_count = r.fault_reset_count;
+  in.has_target = std::isfinite(r.target);
+  const int32_t target = in.has_target ? saturate<int32_t>(r.target) : 0;
+  in.target_position = cia402::streamed_position_mode(mode_)
+                         ? csp_.target(in.has_target, target, r.write_count)
+                         : target;
+  in.target_velocity = target;
+  in.target_torque = in.has_target ? saturate<int16_t>(r.target) : 0;
+
+  const cia402::Cia402Output out = axis_.step(in);
+
+  driver_->universal_set_value<uint16_t>(index(kControlword), 0, out.controlword);
+  driver_->universal_set_value<int8_t>(index(kModesOfOperation), 0, out.mode);
+  if (cia402::torque_mode(mode_))
+  {
+    driver_->universal_set_value<int16_t>(index(target_index_), target_sub_, out.target_torque);
+  }
+  else
+  {
+    driver_->universal_set_value<int32_t>(
+      index(target_index_), target_sub_,
+      cia402::velocity_mode(mode_) ? out.target_velocity : out.target_position);
+  }
+
+  {
+    std::scoped_lock lock(mutex_);
+    feedback_.position = in.actual_position;
+    feedback_.velocity = velocity;
+    feedback_.mode_display = in.mode_display;
+    feedback_.armed = armed;
+    feedback_.applied_mode = applied_mode_;
+    feedback_.out = out;
+    ++feedback_.steps;
+  }
+  stepped_.notify_all();
+}
+
+bool SyncedMotor402::setTarget(double val)
+{
+  std::scoped_lock lock(mutex_);
+  request_.target = val;
+  ++request_.write_count;
+  return true;
+}
+
+bool SyncedMotor402::isModeSupported(uint16_t mode)
+{
+  const auto m = to_mode(mode);
+  if (!m) return false;
+  const auto [object, sub] = target_object(*m);
+  return mapped_to_device(object, sub);
+}
+
+bool SyncedMotor402::enterModeAndWait(uint16_t mode)
+{
+  if (!isModeSupported(mode)) return false;
+  {
+    std::scoped_lock lock(mutex_);
+    request_.mode = mode;
+  }
+  return wait(
+    [mode](const Feedback & f)
+    { return f.applied_mode == mode && f.mode_display == mode && !f.out.switching_mode; });
+}
+
+uint16_t SyncedMotor402::getMode()
+{
+  std::scoped_lock lock(mutex_);
+  return static_cast<uint16_t>(feedback_.mode_display);
+}
+
+bool SyncedMotor402::enable(bool fault_reset)
+{
+  if (!driver_->is_armed()) return false;
+  {
+    std::scoped_lock lock(mutex_);
+    request_.enable = true;
+    request_.quick_stop = false;
+    if (fault_reset) ++request_.fault_reset_count;
+  }
+  bool enabled = false;
+  wait(
+    [&enabled](const Feedback & f)
+    {
+      enabled = f.out.enabled;
+      return enabled || !f.armed || f.out.transition_timeout || f.out.reset_refused ||
+             f.out.following_error;
+    });
+  return enabled;
+}
+
+bool SyncedMotor402::handleInit() { return enable(true); }
+bool SyncedMotor402::handleRecover() { return enable(true); }
+bool SyncedMotor402::handleEnable() { return enable(false); }
+
+bool SyncedMotor402::handleHalt()
+{
+  std::scoped_lock lock(mutex_);
+  request_.enable = false;
+  request_.quick_stop = true;
+  return true;
+}
+
+bool SyncedMotor402::handleDisable()
+{
+  std::scoped_lock lock(mutex_);
+  request_.enable = false;
+  request_.quick_stop = false;
+  return true;
+}
+
+bool SyncedMotor402::wait(const std::function<bool(const Feedback &)> & done)
+{
+  std::unique_lock lock(mutex_);
+  // Two steps at least: the first may have sampled the drive before the request.
+  const uint64_t first = feedback_.steps + 2;
+  return stepped_.wait_for(
+    lock, config_.wait_timeout, [&] { return feedback_.steps >= first && done(feedback_); });
+}
+
+double SyncedMotor402::get_position() const
+{
+  std::scoped_lock lock(mutex_);
+  return feedback_.position;
+}
+
+double SyncedMotor402::get_speed() const
+{
+  std::scoped_lock lock(mutex_);
+  return feedback_.velocity;
+}
+
+}  // namespace ros2_canopen
