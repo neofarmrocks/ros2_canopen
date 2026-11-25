@@ -14,6 +14,8 @@
 
 #include "canopen_402_driver/synced_motor_402.hpp"
 
+#include "rclcpp/logging.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -101,7 +103,8 @@ SyncedMotor402::SyncedMotor402(
 : driver_(std::move(driver)),
   config_(config),
   channel_offset_(static_cast<uint16_t>(channel) * 0x800),
-  axis_(config.enable_timeout_cycles, config.pp_handshake)
+  axis_(config.enable_timeout_cycles, config.pp_handshake),
+  command_watch_(config.command_timeout_cycles)
 {
   const auto mode = to_mode(config.initial_mode);
   if (!mode)
@@ -173,6 +176,7 @@ void SyncedMotor402::step()
     axis_.set_mode(mode_, max_step_for(mode_, config_.max_step));
     std::tie(target_index_, target_sub_) = target_object(mode_);
     applied_mode_ = r.mode;
+    command_watch_.reset();
   }
 
   cia402::Cia402Input in;
@@ -187,6 +191,23 @@ void SyncedMotor402::step()
   in.quick_stop = r.quick_stop;
   in.fault_reset_count = r.fault_reset_count;
   in.has_target = std::isfinite(r.target);
+  // A velocity or a torque is replayed every SYNC: one the control loop stopped
+  // renewing is dropped until the next write.
+  if (
+    config_.command_timeout_cycles > 0 &&
+    (cia402::velocity_mode(mode_) || cia402::torque_mode(mode_)))
+  {
+    const bool stale = command_watch_.step(r.write_count, in.has_target);
+    if (stale && !command_stale_)
+    {
+      RCLCPP_WARN(
+        rclcpp::get_logger("canopen_402_driver"),
+        "No new command for %u SYNC cycles: velocity or torque dropped until the next one",
+        config_.command_timeout_cycles);
+    }
+    command_stale_ = stale;
+    if (stale) in.has_target = false;
+  }
   const int32_t target = in.has_target ? saturate<int32_t>(r.target) : 0;
   in.target_position = cia402::streamed_position_mode(mode_)
                          ? csp_.target(in.has_target, target, r.write_count)
