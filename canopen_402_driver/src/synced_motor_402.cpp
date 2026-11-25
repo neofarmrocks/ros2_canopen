@@ -357,6 +357,7 @@ void SyncedMotor402::step()
     feedback_.velocity = velocity;
     feedback_.effort = effort;
     feedback_.mode_display = in.mode_display;
+    feedback_.statusword = in.statusword;
     feedback_.armed = armed;
     feedback_.applied_mode = applied_mode_;
     feedback_.operating_mode = operating_mode_byte();
@@ -648,6 +649,12 @@ void SyncedMotor402::step_extension(cia402::Cia402Input & in, const Request & r)
   in.mode_bits = over.mode_bits & kExtensionModeBits;
   std::scoped_lock lock(mutex_);
   feedback_.extension_states = over.states;
+}
+
+uint16_t SyncedMotor402::statusword() const
+{
+  std::scoped_lock lock(mutex_);
+  return feedback_.statusword;
 }
 
 int8_t SyncedMotor402::operating_mode_byte() const
