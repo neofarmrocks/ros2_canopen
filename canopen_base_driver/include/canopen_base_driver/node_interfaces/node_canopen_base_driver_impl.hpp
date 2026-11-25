@@ -289,6 +289,10 @@ void NodeCanopenBaseDriver<NODETYPE>::add_to_master()
                                            : true,
         this->config_["require_rearm"] ? this->config_["require_rearm"].template as<bool>()
                                        : false);
+      this->lely_driver_->set_supervision(
+        std::chrono::milliseconds(
+          this->config_["pdo_timeout_ms"] ? this->config_["pdo_timeout_ms"].template as<int>() : 0),
+        this->config_["nmt_recovery"] && this->config_["nmt_recovery"].template as<bool>());
       this->lely_driver_->adopt_booted_device();
       prom->set_value(lely_driver_);
     });

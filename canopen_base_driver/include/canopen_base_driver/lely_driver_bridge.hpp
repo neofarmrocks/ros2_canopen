@@ -307,6 +307,25 @@ protected:
   /// Reset the node 1 s after a failed boot, so the master boots it again.
   void reset_after_failed_boot() noexcept;
 
+  // Loss causes besides a failed boot (lely thread, under link_mtx_): the device
+  // is present again only once none holds, and disarmed until re-armed.
+  bool heartbeat_lost_{false};
+  bool bus_off_{false};
+  bool demoted_{false};     ///< left Operational on its own: lost until it boots again
+  bool pdos_stale_{false};  ///< PDOs stopped while the heartbeat holds: same
+  std::chrono::steady_clock::time_point last_pdo_;
+  std::chrono::milliseconds pdo_timeout_{0};  ///< 0: PDO freshness not supervised
+  bool nmt_recovery_{false};
+  int nmt_recoveries_{0};
+  std::chrono::steady_clock::time_point last_nmt_recovery_;
+
+  /// Present again (disarmed unless require_rearm is off) unless a cause still holds.
+  void restore_presence() noexcept;
+  /// Reset the communication of a device that left Operational or stopped its
+  /// PDOs: its boot-up restarts the boot process, which writes the whole
+  /// configuration again. Bounded: a device that keeps falling is left lost.
+  void recover_communication(const char * why) noexcept;
+
   // EMCY synchronisation items
   std::promise<COEmcy> emcy_promise;
   std::atomic<bool> emcy_is_set;
@@ -343,6 +362,7 @@ protected:
 
   void OnSync(uint8_t cnt, const time_point & t) noexcept override
   {
+    supervise_pdos();
     std::scoped_lock<std::mutex> lck(sync_mtx_);
     if (on_sync_function_ != nullptr)
     {
@@ -408,6 +428,13 @@ protected:
    * @param occurred  true on a heartbeat timeout, false when it resumes
    */
   void OnHeartbeat(bool occurred) noexcept override;
+
+  /// Bus-off: nothing is sent or received, every device is lost at once rather
+  /// than at its heartbeat timeout, and back disarmed once the bus recovers.
+  void OnCanState(io::CanState new_state, io::CanState old_state) noexcept override;
+
+  /// With pdo_timeout set: a present device whose PDOs stopped is lost.
+  void supervise_pdos() noexcept;
 
   // void OnConfig(::std::function<void(::std::error_code ec)> res) noexcept override;
 
@@ -776,6 +803,16 @@ public:
 
   /// From now on, a failed boot is retried by a node reset (hotplug).
   void enable_boot_retry() { boot_retry_enabled_.store(true); }
+
+  /// Link supervision, before the first boot. pdo_timeout: a present device
+  /// sending no PDO for that long is lost (0: off). nmt_recovery: a device that
+  /// left Operational or stopped its PDOs gets its communication reset.
+  void set_supervision(std::chrono::milliseconds pdo_timeout, bool nmt_recovery)
+  {
+    std::scoped_lock<std::mutex> lck(link_mtx_);
+    pdo_timeout_ = pdo_timeout;
+    nmt_recovery_ = nmt_recovery;
+  }
 
   /// A device the master booted before this driver existed never sends this
   /// driver an OnBoot: count it as booted. CANopen thread, right after creation.
