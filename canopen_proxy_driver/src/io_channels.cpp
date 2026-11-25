@@ -28,11 +28,11 @@ constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 
 IoType parse_type(const std::string & name)
 {
-  static const std::map<std::string, IoType> types{{"u8", IoType::U8},   {"u16", IoType::U16},
-                                                   {"u32", IoType::U32}, {"i8", IoType::I8},
-                                                   {"i16", IoType::I16}, {"i32", IoType::I32}};
+  static const std::map<std::string, IoType> types{
+    {"u8", IoType::U8},   {"u16", IoType::U16}, {"u32", IoType::U32}, {"i8", IoType::I8},
+    {"i16", IoType::I16}, {"i32", IoType::I32}, {"u64", IoType::U64}};
   const auto it = types.find(name);
-  if (it == types.end()) throw std::runtime_error("type must be u8|u16|u32|i8|i16|i32");
+  if (it == types.end()) throw std::runtime_error("type must be u8|u16|u32|u64|i8|i16|i32");
   return it->second;
 }
 
@@ -72,6 +72,11 @@ IoChannels::IoChannels(std::shared_ptr<LelyDriverBridge> driver, const YAML::Nod
       c.type = parse_type(p["type"] ? p["type"].as<std::string>() : std::string("u8"));
       c.scale = p["scale"] ? p["scale"].as<double>() : 1.0;
       c.offset = p["offset"] ? p["offset"].as<double>() : 0.0;
+      c.shift = p["shift"] ? p["shift"].as<int>() : 0;
+      if (c.shift != 0 && (c.type != IoType::U64 || c.shift != 32))
+      {
+        throw std::runtime_error("shift is 0 or 32, on a u64 only");
+      }
       if (!(c.scale != 0.0) || c.bit < -1 || c.bit > 31)
       {
         throw std::runtime_error("scale must be non-zero and bit within 0..31");
@@ -81,6 +86,10 @@ IoChannels::IoChannels(std::shared_ptr<LelyDriverBridge> driver, const YAML::Nod
       if (from_device == c.output)
       {
         throw std::runtime_error("the object must be in exactly one PDO of the device");
+      }
+      if (c.output && c.type == IoType::U64)
+      {
+        throw std::runtime_error("a u64 object is an input");
       }
       if (c.output)
       {
@@ -171,6 +180,10 @@ double IoChannels::read(const IoChannelConfig & c) const
       break;
     case IoType::I16:
       raw = driver_->universal_get_value<int16_t>(c.index, c.sub_index);
+      break;
+    case IoType::U64:
+      raw = static_cast<int64_t>(
+        (driver_->universal_get_value<uint64_t>(c.index, c.sub_index) >> c.shift) & 0xFFFFFFFFu);
       break;
     default:
       raw = driver_->universal_get_value<int32_t>(c.index, c.sub_index);
