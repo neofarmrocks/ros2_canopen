@@ -15,6 +15,7 @@
 #ifndef CANOPEN_402_DRIVER__SYNCED_MOTOR_402_HPP_
 #define CANOPEN_402_DRIVER__SYNCED_MOTOR_402_HPP_
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -28,6 +29,7 @@
 
 #include "canopen_402_driver/cia402_axis.hpp"
 #include "canopen_402_driver/cia402_motor.hpp"
+#include "canopen_402_driver/drive_extension.hpp"
 #include "canopen_402_driver/drive_objects.hpp"
 #include "canopen_402_driver/home_on_current_position.hpp"
 #include "canopen_base_driver/lely_driver_bridge.hpp"
@@ -78,6 +80,10 @@ struct SyncedMotorConfig
   cia402::StoConfig sto;
   /// A limit the drive applies, written by SDO: command channel torque_limit (N·m).
   cia402::TorqueLimitConfig torque_limit_object;
+  /// What keeps the extension's library loaded; released after the extension.
+  std::shared_ptr<void> extension_library;
+  /// Runs the drive in its manufacturer mode instead of initial_mode, configured.
+  std::shared_ptr<DriveExtension> extension;
 };
 
 /// A CiA 402 motor stepped once per SYNC on the CANopen thread (cia402_engine:
@@ -143,6 +149,9 @@ private:
     uint32_t home_count{0};  ///< bumped once per homing request
     int32_t home_offset{0};
     double torque_limit{std::numeric_limits<double>::quiet_NaN()};  ///< N·m, NaN: none
+    std::array<double, kExtensionChannels> extension_commands{
+      std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN()};
+    std::array<uint32_t, kExtensionChannels> extension_rises{};
   };
 
   struct Feedback
@@ -158,6 +167,7 @@ private:
     uint8_t homing_result{0};
     uint32_t homing_done{0};  ///< answered homing requests
     bool sto{false};
+    std::array<double, kExtensionChannels> extension_states{};
     cia402::Cia402Output out;
   };
 
@@ -176,6 +186,10 @@ private:
   void submit_save();
   /// The STO object and the torque limit object, by SDO; CANopen thread.
   void step_drive_objects(bool present, double torque_limit);
+  /// The extension's step, its bits into in.mode_bits; CANopen thread.
+  void step_extension(cia402::Cia402Input & in, const Request & r);
+  /// 0x6060 of the mode the axis runs.
+  int8_t operating_mode_byte() const;
 
   std::shared_ptr<LelyDriverBridge> driver_;
   SyncedMotorConfig config_;
@@ -200,7 +214,11 @@ private:
   cia402::TorqueGuard torque_guard_{1};
   cia402::StoMonitor sto_{cia402::StoConfig{}};
   cia402::TorqueLimitWriter limit_writer_{cia402::TorqueLimitConfig{}};
-  uint32_t sto_fault_resets_{0};  ///< added to the requested ones
+  uint32_t sto_fault_resets_{0};                 ///< added to the requested ones
+  std::vector<std::string> extension_states_;    ///< its state channels
+  std::vector<std::string> extension_commands_;  ///< its command channels
+  bool write_target_{true};   ///< false: a manufacturer mode with no target mapped
+  bool bits_refused_{false};  ///< bits outside kExtensionModeBits were dropped
   bool torque_tripped_{false};
   cia402::Cia402Mode mode_;
   int applied_mode_{-1};

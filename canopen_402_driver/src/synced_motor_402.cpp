@@ -119,7 +119,9 @@ SyncedMotor402::SyncedMotor402(
   axis_(config.enable_timeout_cycles, config.pp_handshake),
   command_watch_(config.command_timeout_cycles)
 {
-  const auto mode = to_mode(config.initial_mode);
+  const auto & extension = config.extension;
+  const auto mode =
+    extension ? std::optional(cia402::Cia402Mode::Manufacturer) : to_mode(config.initial_mode);
   if (!mode)
   {
     throw std::runtime_error(
@@ -142,17 +144,35 @@ SyncedMotor402::SyncedMotor402(
         "cia402_engine synced: object " + hex(index(object)) + " must be in an RPDO of the device");
     }
   }
-  if (!isModeSupported(config.initial_mode))
+  if (!extension && !isModeSupported(config.initial_mode))
   {
     throw std::runtime_error(
       "cia402_engine synced: the target of mode " + std::to_string(config.initial_mode) +
       " must be in an RPDO of the device");
   }
   mode_ = *mode;
+  if (extension)
+  {
+    const auto fail = [](const std::string & what)
+    { throw std::runtime_error("extension: " + what); };
+    if (extension->mode() >= 0) fail("its mode must be a manufacturer one (0x6060 < 0)");
+    extension_states_ = extension->states();
+    extension_commands_ = extension->commands();
+    if (
+      extension_states_.size() > kExtensionChannels ||
+      extension_commands_.size() > kExtensionChannels)
+    {
+      fail("at most " + std::to_string(kExtensionChannels) + " states and commands");
+    }
+    // A homing returns to the mode it started from, which the drive must know.
+    if (config.homing_method != 0) fail("no homing in a manufacturer mode");
+  }
   axis_ = cia402::Cia402Axis(
     config.enable_timeout_cycles, config.pp_handshake, mode_, max_step_for(mode_, config.max_step),
-    0, config.stop_cycles, config.following_error_stop);
+    extension ? extension->mode() : 0, config.stop_cycles, config.following_error_stop);
   std::tie(target_index_, target_sub_) = target_object(mode_);
+  // A manufacturer mode gets the actual position as its target, if mapped at all.
+  write_target_ = !extension || mapped_to_device(target_index_, target_sub_);
   switch_gate_ = cia402::ModeSwitchGate(config.mode_switch_wait_cycles);
   torque_guard_ = cia402::TorqueGuard(config.torque_limit_cycles);
   if (config.sto.index != 0 && config.sto.mask == 0)
@@ -267,6 +287,7 @@ void SyncedMotor402::step()
     command_stale_ = stale;
     if (stale) in.has_target = false;
   }
+  if (config_.extension) step_extension(in, r);
   const int32_t target = in.has_target ? saturate<int32_t>(r.target) : 0;
   in.target_position = cia402::streamed_position_mode(mode_)
                          ? csp_.target(in.has_target, target, r.write_count)
@@ -319,11 +340,11 @@ void SyncedMotor402::step()
 
   driver_->universal_set_value<uint16_t>(index(kControlword), 0, out.controlword);
   driver_->universal_set_value<int8_t>(index(kModesOfOperation), 0, out.mode);
-  if (cia402::torque_mode(mode_))
+  if (write_target_ && cia402::torque_mode(mode_))
   {
     driver_->universal_set_value<int16_t>(index(target_index_), target_sub_, out.target_torque);
   }
-  else
+  else if (write_target_)
   {
     driver_->universal_set_value<int32_t>(
       index(target_index_), target_sub_,
@@ -338,7 +359,7 @@ void SyncedMotor402::step()
     feedback_.mode_display = in.mode_display;
     feedback_.armed = armed;
     feedback_.applied_mode = applied_mode_;
-    feedback_.operating_mode = cia402::mode_byte(mode_);
+    feedback_.operating_mode = operating_mode_byte();
     feedback_.out = out;
     feedback_.homing_result =
       static_cast<uint8_t>(home_requests_.refused() ? cia402::HomingResult::Refused : hout.result);
@@ -359,6 +380,8 @@ bool SyncedMotor402::setTarget(double val)
 
 bool SyncedMotor402::isModeSupported(uint16_t mode)
 {
+  // A manufacturer mode is the motor's only one.
+  if (config_.extension) return false;
   const auto m = to_mode(mode);
   if (!m) return false;
   const auto [object, sub] = target_object(*m);
@@ -603,31 +626,79 @@ void SyncedMotor402::step_drive_objects(bool present, double torque_limit)
   }
 }
 
+void SyncedMotor402::step_extension(cia402::Cia402Input & in, const Request & r)
+{
+  DriveView view;
+  view.present = driver_->is_present();
+  view.armed = in.armed;
+  view.enable = in.enable;
+  view.statusword = in.statusword;
+  view.commands = r.extension_commands;
+  view.command_rises = r.extension_rises;
+  DriveOverride over;
+  config_.extension->step(view, over);
+  if ((over.mode_bits & ~kExtensionModeBits) != 0 && !bits_refused_)
+  {
+    RCLCPP_WARN(
+      rclcpp::get_logger("canopen_402_driver"),
+      "Extension asked for controlword bits 0x%04X outside 0x%04X: dropped", over.mode_bits,
+      kExtensionModeBits);
+    bits_refused_ = true;
+  }
+  in.mode_bits = over.mode_bits & kExtensionModeBits;
+  std::scoped_lock lock(mutex_);
+  feedback_.extension_states = over.states;
+}
+
+int8_t SyncedMotor402::operating_mode_byte() const
+{
+  return config_.extension ? config_.extension->mode() : cia402::mode_byte(mode_);
+}
+
 std::vector<std::string> SyncedMotor402::stateChannels() const
 {
-  if (!sto_.configured()) return {};
-  return {kStoChannel};
+  std::vector<std::string> names = extension_states_;
+  if (sto_.configured()) names.emplace_back(kStoChannel);
+  return names;
 }
 
 std::vector<std::string> SyncedMotor402::commandChannels() const
 {
-  if (!limit_writer_.configured()) return {};
-  return {kTorqueLimitChannel};
+  std::vector<std::string> names = extension_commands_;
+  if (limit_writer_.configured()) names.emplace_back(kTorqueLimitChannel);
+  return names;
 }
 
 double SyncedMotor402::channelState(const std::string & name) const
 {
-  if (name != kStoChannel || !sto_.configured()) return std::numeric_limits<double>::quiet_NaN();
+  const auto it = std::find(extension_states_.begin(), extension_states_.end(), name);
   std::scoped_lock lock(mutex_);
-  return feedback_.sto ? 1.0 : 0.0;
+  if (it != extension_states_.end())
+  {
+    return feedback_.extension_states[static_cast<size_t>(it - extension_states_.begin())];
+  }
+  if (name == kStoChannel && sto_.configured()) return feedback_.sto ? 1.0 : 0.0;
+  return std::numeric_limits<double>::quiet_NaN();
 }
 
 bool SyncedMotor402::setChannelCommand(const std::string & name, double value)
 {
-  if (name != kTorqueLimitChannel || !limit_writer_.configured()) return false;
+  const auto it = std::find(extension_commands_.begin(), extension_commands_.end(), name);
   std::scoped_lock lock(mutex_);
-  request_.torque_limit = value;
-  return true;
+  if (it != extension_commands_.end())
+  {
+    const auto k = static_cast<size_t>(it - extension_commands_.begin());
+    // Not above 0.5 before (NaN included), above now: one rise.
+    if (value > 0.5 && !(request_.extension_commands[k] > 0.5)) ++request_.extension_rises[k];
+    request_.extension_commands[k] = value;
+    return true;
+  }
+  if (name == kTorqueLimitChannel && limit_writer_.configured())
+  {
+    request_.torque_limit = value;
+    return true;
+  }
+  return false;
 }
 
 double SyncedMotor402::get_position() const
