@@ -130,6 +130,15 @@ public:
    *
    */
   void handleWrite();
+
+  /**
+   * @brief Arm or disarm the motor.
+   *
+   * Disarmed, the controlword is 0 (disable voltage) on every write and the mode's
+   * target is dropped, so nothing moves the drive until it is armed and
+   * initialised again. Called on every poll from the device's arming state.
+   */
+  void setArmed(bool armed);
   /**
    * @brief Shutdowns the drive
    *
@@ -273,6 +282,7 @@ private:
   uint16_t control_word_;
   std::mutex cw_mutex_;
   std::atomic<bool> start_fault_reset_;
+  std::atomic<bool> armed_{true};
   std::atomic<State402::InternalState> target_state_;
 
   State402 state_handler_;
