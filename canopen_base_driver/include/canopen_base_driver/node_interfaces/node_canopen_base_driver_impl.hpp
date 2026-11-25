@@ -289,6 +289,7 @@ void NodeCanopenBaseDriver<NODETYPE>::add_to_master()
                                            : true,
         this->config_["require_rearm"] ? this->config_["require_rearm"].template as<bool>()
                                        : false);
+      this->lely_driver_->adopt_booted_device();
       prom->set_value(lely_driver_);
     });
 

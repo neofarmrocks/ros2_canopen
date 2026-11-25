@@ -777,6 +777,16 @@ public:
   /// From now on, a failed boot is retried by a node reset (hotplug).
   void enable_boot_retry() { boot_retry_enabled_.store(true); }
 
+  /// A device the master booted before this driver existed never sends this
+  /// driver an OnBoot: count it as booted. CANopen thread, right after creation.
+  void adopt_booted_device()
+  {
+    if (!IsReady()) return;
+    booted.store(true);
+    std::scoped_lock<std::mutex> lck(link_mtx_);
+    link_.on_boot(true);
+  }
+
   /// Booted, alive and a PDO received in this session.
   bool is_present() const
   {
