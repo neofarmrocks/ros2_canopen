@@ -59,6 +59,22 @@ controller_interface::CallbackReturn Cia402DeviceController::on_init()
   handle_recover_service_ = createTriggerSrv(
     "~/recover", Cia402CommandInterfaces::RECOVER_CMD, Cia402CommandInterfaces::RECOVER_FBK);
 
+  // Home on the current position so that it then reads target (joint units).
+  auto service_profile = rclcpp::QoS(1);
+  service_profile.keep_all();
+  handle_home_service_ = get_node()->create_service<canopen_interfaces::srv::COTargetDouble>(
+    "~/home",
+    [this](
+      const canopen_interfaces::srv::COTargetDouble::Request::SharedPtr request,
+      canopen_interfaces::srv::COTargetDouble::Response::SharedPtr response)
+    {
+      response->success =
+        interfaces_claimed() &&
+        command_interfaces_[Cia402CommandInterfaces::HOME_OFFSET].set_value(request->target) &&
+        trigger(Cia402CommandInterfaces::HOME_CMD, Cia402CommandInterfaces::HOME_FBK);
+    },
+    service_profile);
+
   handle_set_mode_position_service_ = createTriggerSrv(
     "~/position_mode", Cia402CommandInterfaces::POSITION_MODE_CMD,
     Cia402CommandInterfaces::POSITION_MODE_FBK);
@@ -113,6 +129,9 @@ Cia402DeviceController::command_interface_configuration() const
   command_interfaces_config.names.push_back(joint_name_ + "/" + "interpolated_position_mode_fbk");
   command_interfaces_config.names.push_back(joint_name_ + "/" + "rearm_cmd");
   command_interfaces_config.names.push_back(joint_name_ + "/" + "rearm_fbk");
+  command_interfaces_config.names.push_back(joint_name_ + "/" + "home_cmd");
+  command_interfaces_config.names.push_back(joint_name_ + "/" + "home_fbk");
+  command_interfaces_config.names.push_back(joint_name_ + "/" + "home_offset");
   return command_interfaces_config;
 }
 
