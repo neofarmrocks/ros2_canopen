@@ -235,8 +235,20 @@ void NodeCanopenProxyDriver<NODETYPE>::on_nmt_state_reset(
 }
 
 template <class NODETYPE>
+bool NodeCanopenProxyDriver<NODETYPE>::powered()
+{
+  return io_ && io_->has_outputs() && this->is_armed();
+}
+
+template <class NODETYPE>
 bool NodeCanopenProxyDriver<NODETYPE>::reset_node_nmt_command()
 {
+  if (powered())
+  {
+    RCLCPP_ERROR(
+      this->node_->get_logger(), "NMT reset refused: the node is powered, disable it first.");
+    return false;
+  }
   if (this->activated_.load())
   {
     this->lely_driver_->nmt_command(canopen::NmtCommand::RESET_NODE);
@@ -321,6 +333,13 @@ void NodeCanopenProxyDriver<NODETYPE>::on_sdo_write(
 template <class NODETYPE>
 bool NodeCanopenProxyDriver<NODETYPE>::sdo_write(ros2_canopen::COData & data)
 {
+  if (powered())
+  {
+    RCLCPP_ERROR(
+      this->node_->get_logger(),
+      "SDO write to 0x%X refused: the node is powered, disable it first.", data.index_);
+    return false;
+  }
   if (this->activated_.load())
   {
     RCLCPP_INFO(

@@ -65,6 +65,11 @@ protected:
     const canopen_interfaces::srv::COWrite::Request::SharedPtr request,
     canopen_interfaces::srv::COWrite::Response::SharedPtr response);
 
+  /// Whether the node may act on the machine: an armed node with io outputs.
+  /// sdo_write and reset_node_nmt_command refuse then, since either could move
+  /// or cut what the control loop drives.
+  virtual bool powered();
+
 public:
   NodeCanopenProxyDriver(NODETYPE * node);
 
