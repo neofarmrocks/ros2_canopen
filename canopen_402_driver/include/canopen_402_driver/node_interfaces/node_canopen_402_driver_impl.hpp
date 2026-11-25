@@ -561,6 +561,31 @@ void NodeCanopen402Driver<NODETYPE>::add_to_master()
   synced_config.standstill_velocity = read("standstill_velocity", int32_t{0});
   synced_config.torque_limit = read("torque_limit", int32_t{0});
   synced_config.torque_limit_cycles = read("torque_limit_cycles", uint32_t{1});
+  // Drive objects by SDO, manufacturer objects not shifted per channel.
+  if (const auto sto = config["sto"])
+  {
+    const auto get = [&sto](const char * key, auto fallback)
+    { return sto[key] ? sto[key].template as<decltype(fallback)>() : fallback; };
+    auto & c = synced_config.sto;
+    c.index = get("index", uint16_t{0});
+    c.sub_index = static_cast<uint8_t>(get("sub_index", uint16_t{0}));
+    c.mask = get("mask", uint32_t{0});
+    c.fault_mask = get("fault_mask", uint32_t{0});
+    c.active_low = get("active_low", false);
+    c.reset_on_release = get("reset_on_release", false);
+    c.period_cycles = get("period_cycles", uint32_t{50});
+  }
+  if (const auto limit = config["torque_limit_object"])
+  {
+    const auto get = [&limit](const char * key, auto fallback)
+    { return limit[key] ? limit[key].template as<decltype(fallback)>() : fallback; };
+    auto & c = synced_config.torque_limit_object;
+    c.index = get("index", uint16_t{0});
+    c.sub_index = static_cast<uint8_t>(get("sub_index", uint16_t{0}));
+    c.full_scale = get("full_scale", uint32_t{1000});
+    c.max = get("max", uint32_t{0xFFFF});
+    c.rated_torque = get("rated_torque", uint32_t{0});
+  }
   std::vector<std::shared_ptr<SyncedMotor402>> motors;
   for (uint8_t ch = 0; ch < num_channels_; ++ch)
   {
