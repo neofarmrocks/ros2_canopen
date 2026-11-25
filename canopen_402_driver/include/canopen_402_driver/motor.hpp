@@ -29,6 +29,7 @@
 #include <thread>
 #include "rclcpp/rclcpp.hpp"
 
+#include "canopen_402_driver/cia402_motor.hpp"
 #include "canopen_402_driver/default_homing_mode.hpp"
 #include "canopen_402_driver/mode_forward_helper.hpp"
 #include "canopen_402_driver/profiled_position_mode.hpp"
@@ -56,13 +57,13 @@ typedef ModeForwardHelper<
   (1 << Command402::CW_Operation_mode_specific0)>
   InterpolatedPositionMode;
 
-class Motor402 : public MotorBase
+class Motor402 : public Cia402Motor
 {
 public:
   Motor402(
     std::shared_ptr<LelyDriverBridge> driver, ros2_canopen::State402::InternalState switching_state,
     int homing_timeout_seconds, uint8_t channel = 0)
-  : MotorBase(),
+  : Cia402Motor(),
     switching_state_(switching_state),
     monitor_mode_(true),
     state_switch_timeout_(5),

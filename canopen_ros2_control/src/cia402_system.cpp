@@ -404,11 +404,9 @@ hardware_interface::return_type Cia402System::write(
       default:
         RCLCPP_INFO(kLogger, "Mode %u not supported", mode);
     }
-    // NaN: no command, the drive holds its last target
-    if (!std::isnan(target))
-    {
-      motion_controller_driver->set_target(target, channel);
-    }
+    // NaN: no command (Motor402 holds its last target, SyncedMotor402 holds a
+    // position and stops a velocity or a torque).
+    motion_controller_driver->set_target(target, channel);
   }
 
   return hardware_interface::return_type::OK;
