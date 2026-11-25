@@ -37,6 +37,7 @@
 #include <thread>
 #include <vector>
 
+#include "canopen_base_driver/device_link.hpp"
 #include "canopen_core/exchange.hpp"
 
 using namespace std::chrono_literals;
@@ -295,6 +296,17 @@ protected:
   std::mutex pdo_mtex;
   std::shared_ptr<SafeQueue<COData>> rpdo_queue;
 
+  // Presence and arming (DeviceLink), updated from lely callbacks, read from
+  // other threads.
+  DeviceLink link_{true, false};
+  mutable std::mutex link_mtx_;
+  // Set once the driver's own first boot wait is over: a later failed boot
+  // (hotplug) is retried here, by a node reset.
+  std::atomic<bool> boot_retry_enabled_{false};
+
+  /// Reset the node 1 s after a failed boot, so the master boots it again.
+  void reset_after_failed_boot() noexcept;
+
   // EMCY synchronisation items
   std::promise<COEmcy> emcy_promise;
   std::atomic<bool> emcy_is_set;
@@ -384,6 +396,15 @@ protected:
    * @param msef the manufacturer-specific error code.
    */
   void OnEmcy(uint16_t eec, uint8_t er, uint8_t msef[5]) noexcept override;
+
+  /**
+   * @brief OnHeartbeat Callback
+   *
+   * Heartbeat consumer event of the connected device.
+   *
+   * @param occurred  true on a heartbeat timeout, false when it resumes
+   */
+  void OnHeartbeat(bool occurred) noexcept override;
 
   // void OnConfig(::std::function<void(::std::error_code ec)> res) noexcept override;
 
@@ -724,6 +745,37 @@ public:
    * @return false
    */
   bool is_booted() { return booted.load(); }
+
+  /// Set the arming policy before the first boot (see DeviceLink).
+  void set_link_policy(bool arm_on_first_boot, bool require_rearm)
+  {
+    std::scoped_lock<std::mutex> lck(link_mtx_);
+    link_ = DeviceLink(arm_on_first_boot, require_rearm);
+  }
+
+  /// From now on, a failed boot is retried by a node reset (hotplug).
+  void enable_boot_retry() { boot_retry_enabled_.store(true); }
+
+  /// Booted, alive and a PDO received in this session.
+  bool is_present() const
+  {
+    std::scoped_lock<std::mutex> lck(link_mtx_);
+    return link_.present();
+  }
+
+  /// The device may receive commands.
+  bool is_armed() const
+  {
+    std::scoped_lock<std::mutex> lck(link_mtx_);
+    return link_.armed();
+  }
+
+  /// Arm the device again after a loss; no effect while it is absent.
+  void rearm()
+  {
+    std::scoped_lock<std::mutex> lck(link_mtx_);
+    link_.on_rearm_request();
+  }
 
   template <typename T>
   void submit_write(COData data)

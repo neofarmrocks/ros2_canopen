@@ -86,6 +86,9 @@ void LelyDriverBridge::OnState(canopen::NmtState state) noexcept
   if (st == canopen::NmtState::BOOTUP)
   {
     st = canopen::NmtState::START;
+    // A boot-up message: the device lost whatever configuration it held.
+    std::scoped_lock<std::mutex> lck(link_mtx_);
+    link_.on_reboot();
   }
 
   if (!nmt_state_is_set.load())
@@ -103,9 +106,22 @@ void LelyDriverBridge::OnState(canopen::NmtState state) noexcept
 void LelyDriverBridge::OnBoot(canopen::NmtState st, char es, const ::std::string & what) noexcept
 {
   FiberDriver::OnBoot(st, es, what);
-  if (es == 0)
+  // 'L': the device entered Operational on its own before the master started it;
+  // with reset_communication the configuration was still applied.
+  const bool ok = es == 0 || es == 'L';
+  if (ok)
   {
     booted.store(true);
+  }
+  bool retry = false;
+  {
+    std::scoped_lock<std::mutex> lck(link_mtx_);
+    link_.on_boot(ok);
+    retry = !ok && link_.retry_boot();
+  }
+  if (retry && boot_retry_enabled_.load())
+  {
+    reset_after_failed_boot();
   }
   std::unique_lock<std::mutex> lck(boot_mtex);
   this->boot_state = st;
@@ -126,8 +142,46 @@ void LelyDriverBridge::OnBoot(canopen::NmtState st, char es, const ::std::string
 //     });
 // }
 
+void LelyDriverBridge::OnHeartbeat(bool occurred) noexcept
+{
+  FiberDriver::OnHeartbeat(occurred);
+  std::scoped_lock<std::mutex> lck(link_mtx_);
+  link_.on_heartbeat(occurred);
+}
+
+void LelyDriverBridge::reset_after_failed_boot() noexcept
+{
+  try
+  {
+    SubmitWait(
+      std::chrono::seconds(1),
+      [this](std::error_code ec)
+      {
+        if (ec) return;  // cancelled: the master is shutting down
+        try
+        {
+          this->master.Command(canopen::NmtCommand::RESET_NODE, nodeid);
+        }
+        catch (const std::exception & e)
+        {
+          std::cerr << "Node " << (unsigned int)nodeid << ": reset failed: " << e.what()
+                    << std::endl;
+        }
+      });
+  }
+  catch (const std::exception & e)
+  {
+    std::cerr << "Node " << (unsigned int)nodeid << ": boot retry not scheduled: " << e.what()
+              << std::endl;
+  }
+}
+
 void LelyDriverBridge::OnRpdoWrite(uint16_t idx, uint8_t subidx) noexcept
 {
+  {
+    std::scoped_lock<std::mutex> lck(link_mtx_);
+    link_.on_pdo();
+  }
   lely::COSub * sub = this->dictionary_->find(idx, subidx);
   if (sub == nullptr)
   {
