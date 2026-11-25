@@ -25,6 +25,12 @@
 #ifndef CANOPEN_ROS2_CONTROL__CIA402_SYSTEM_HPP_
 #define CANOPEN_ROS2_CONTROL__CIA402_SYSTEM_HPP_
 
+#include <chrono>
+#include <cmath>
+#include <future>
+#include <limits>
+#include <utility>
+
 #include "canopen_402_driver/cia402_driver.hpp"
 #include "canopen_ros2_control/canopen_system.hpp"
 
@@ -47,6 +53,9 @@ struct MotorTriggerCommand
   }
 
   void set_response(bool response) { resp = response ? kResponseOk : kResponseFail; }
+  // The command running on its own thread (init, recover, mode switch, ...):
+  // write() never waits for the drive.
+  std::future<bool> pending;
 };
 
 struct MotorTarget : public MotorTriggerCommand
@@ -62,8 +71,11 @@ struct MotorNodeData
   double actual_position;
   double actual_speed;
   double actual_effort;
+  double present{0.0};  // booted, alive and a PDO received
+  double armed{0.0};    // commands reach the device
 
   // basic control
+  MotorTriggerCommand rearm;
   MotorTriggerCommand init;
   MotorTriggerCommand halt;
   MotorTriggerCommand recover;
@@ -139,6 +151,24 @@ private:
     uint id, uint channel, const std::shared_ptr<ros2_canopen::Cia402Driver> & driver);
 
   void initDeviceContainer();
+
+  /// Answer c once its running command is done, then start f if c is commanded.
+  /// A command that arrives while one runs waits for it.
+  // Limit: one thread per command, a worker queue if commands become frequent.
+  template <typename F>
+  static void runAsync(MotorTriggerCommand & c, F && f)
+  {
+    if (c.pending.valid())
+    {
+      if (c.pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+      c.set_response(c.pending.get());
+    }
+    if (c.is_commanded())
+    {
+      c.resp = std::numeric_limits<double>::quiet_NaN();
+      c.pending = std::async(std::launch::async, std::forward<F>(f));
+    }
+  }
 };
 
 }  // namespace canopen_ros2_control
