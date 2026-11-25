@@ -553,6 +553,10 @@ void NodeCanopen402Driver<NODETYPE>::add_to_master()
   synced_config.pp_handshake = read("pp_handshake", true);
   synced_config.following_error_stop = read("following_error_stop", true);
   synced_config.command_timeout_cycles = read("command_timeout_cycles", uint32_t{0});
+  synced_config.homing_method = static_cast<int8_t>(read("homing_method", int{0}));
+  synced_config.homing_mode_switch_cycles = read("homing_mode_switch_cycles", uint32_t{100});
+  synced_config.homing_timeout_cycles = read("homing_timeout_cycles", uint32_t{200});
+  synced_config.homing_save_cycles = read("homing_save_cycles", uint32_t{0});
   synced_config.mode_switch_wait_cycles = read("mode_switch_wait_cycles", uint32_t{100});
   synced_config.standstill_velocity = read("standstill_velocity", int32_t{0});
   synced_config.torque_limit = read("torque_limit", int32_t{0});
@@ -760,6 +764,17 @@ bool NodeCanopen402Driver<NODETYPE>::halt_motor(uint8_t channel)
 }
 
 template <class NODETYPE>
+bool NodeCanopen402Driver<NODETYPE>::home_motor(double position, uint8_t channel)
+{
+  if (!this->activated_.load() || channel >= channels_.size() || !channels_[channel].motor)
+  {
+    return false;
+  }
+  const auto & ch = channels_[channel];
+  return ch.motor->handleHome(position * ch.scale_pos_to_dev + ch.offset_pos_to_dev);
+}
+
+template <class NODETYPE>
 bool NodeCanopen402Driver<NODETYPE>::request_mode(uint16_t mode, uint8_t channel)
 {
   if (!this->activated_.load() || channel >= channels_.size() || !channels_[channel].motor)
@@ -767,6 +782,13 @@ bool NodeCanopen402Driver<NODETYPE>::request_mode(uint16_t mode, uint8_t channel
     return false;
   }
   return channels_[channel].motor->requestMode(mode);
+}
+
+template <class NODETYPE>
+uint8_t NodeCanopen402Driver<NODETYPE>::get_homing_result(uint8_t channel)
+{
+  if (channel >= channels_.size() || !channels_[channel].motor) return 0;
+  return channels_[channel].motor->homingResult();
 }
 
 template <class NODETYPE>
