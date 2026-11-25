@@ -577,7 +577,8 @@ hardware_interface::return_type Cia402System::write(
         target = motor.target.torque_value;
         break;
       default:
-        RCLCPP_INFO(kLogger, "Mode %u not supported", mode);
+        // A manufacturer mode (< 0) is a drive extension's: it takes no target.
+        if (static_cast<int16_t>(mode) >= 0) RCLCPP_INFO(kLogger, "Mode %u not supported", mode);
     }
     // NaN: no command (Motor402 holds its last target, SyncedMotor402 holds a
     // position and stops a velocity or a torque).
