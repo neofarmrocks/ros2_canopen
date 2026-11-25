@@ -23,7 +23,9 @@
 
 #include "canopen_ros2_control/canopen_system.hpp"
 
+#include <cmath>
 #include <limits>
+#include <string>
 #include <vector>
 #include "hardware_interface/types/hardware_interface_type_values.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -173,6 +175,21 @@ void CanopenSystem::initDeviceContainer()
 std::vector<hardware_interface::StateInterface> CanopenSystem::export_state_interfaces()
 {
   std::vector<hardware_interface::StateInterface> state_interfaces;
+  for (const auto & gpio : info_.gpios)
+  {
+    const auto node_id = gpio.parameters.find("node_id");
+    if (node_id == gpio.parameters.end()) continue;
+    auto & data = gpio_data_[gpio.name];
+    data.node_id = static_cast<uint8_t>(std::stoi(node_id->second));
+    for (const auto & state : gpio.state_interfaces)
+    {
+      double * value = state.name == "present" ? &data.present
+                       : state.name == "armed" ? &data.armed
+                                               : &data.inputs[state.name];
+      *value = std::numeric_limits<double>::quiet_NaN();
+      state_interfaces.emplace_back(gpio.name, state.name, value);
+    }
+  }
   for (uint i = 0; i < info_.joints.size(); i++)
   {
     if (info_.joints[i].parameters.find("node_id") == info_.joints[i].parameters.end())
@@ -225,6 +242,18 @@ std::vector<hardware_interface::StateInterface> CanopenSystem::export_state_inte
 std::vector<hardware_interface::CommandInterface> CanopenSystem::export_command_interfaces()
 {
   std::vector<hardware_interface::CommandInterface> command_interfaces;
+  for (const auto & gpio : info_.gpios)
+  {
+    if (gpio.parameters.find("node_id") == gpio.parameters.end()) continue;
+    auto & data = gpio_data_[gpio.name];
+    for (const auto & command : gpio.command_interfaces)
+    {
+      double * value = command.name == "rearm" ? &data.rearm : &data.outputs[command.name];
+      // NaN: no command, the channel's fallback applies.
+      if (command.name != "rearm") *value = std::numeric_limits<double>::quiet_NaN();
+      command_interfaces.emplace_back(gpio.name, command.name, value);
+    }
+  }
   for (uint i = 0; i < info_.joints.size(); i++)
   {
     if (info_.joints[i].parameters.find("node_id") == info_.joints[i].parameters.end())
@@ -264,17 +293,39 @@ std::vector<hardware_interface::CommandInterface> CanopenSystem::export_command_
 hardware_interface::CallbackReturn CanopenSystem::on_activate(
   const rclcpp_lifecycle::State & /*previous_state*/)
 {
-  // TODO(anyone): prepare the robot to receive commands
-
-  return CallbackReturn::SUCCESS;
+  return check_gpios() ? CallbackReturn::SUCCESS : CallbackReturn::ERROR;
 }
 
-hardware_interface::CallbackReturn CanopenSystem::on_deactivate(
-  const rclcpp_lifecycle::State & /*previous_state*/)
+bool CanopenSystem::check_gpios()
 {
-  // TODO(anyone): prepare the robot to stop receiving commands
-
-  return CallbackReturn::SUCCESS;
+  auto drivers = device_container_->get_registered_drivers();
+  for (const auto & [name, data] : gpio_data_)
+  {
+    const auto driver = drivers.find(data.node_id);
+    const auto proxy = driver == drivers.end()
+                         ? nullptr
+                         : std::dynamic_pointer_cast<ros2_canopen::ProxyDriver>(driver->second);
+    const auto io = proxy ? proxy->io_channels() : nullptr;
+    if (!io)
+    {
+      RCLCPP_ERROR(
+        kLogger, "gpio %s: node 0x%X is no ProxyDriver with channels", name.c_str(), data.node_id);
+      return false;
+    }
+    for (const auto & [channel, value] : data.inputs)
+    {
+      if (io->has_input(channel)) continue;
+      RCLCPP_ERROR(kLogger, "gpio %s: no input channel %s", name.c_str(), channel.c_str());
+      return false;
+    }
+    for (const auto & [channel, value] : data.outputs)
+    {
+      if (io->has_output(channel)) continue;
+      RCLCPP_ERROR(kLogger, "gpio %s: no output channel %s", name.c_str(), channel.c_str());
+      return false;
+    }
+  }
+  return true;
 }
 
 void CanopenSystem::log_emcy(uint8_t node_id, const ros2_canopen::COEmcy & emcy)
@@ -292,6 +343,45 @@ void CanopenSystem::log_emcy(uint8_t node_id, const ros2_canopen::COEmcy & emcy)
     emcy.msef[4]);
 }
 
+void CanopenSystem::read_gpios()
+{
+  if (gpio_data_.empty()) return;
+  auto drivers = device_container_->get_registered_drivers();
+  for (auto & [name, data] : gpio_data_)
+  {
+    // check_gpios() made sure it is a ProxyDriver with channels.
+    const auto proxy = std::static_pointer_cast<ros2_canopen::ProxyDriver>(drivers[data.node_id]);
+    const auto io = proxy->io_channels();
+    data.present = proxy->is_present() ? 1.0 : 0.0;
+    data.armed = proxy->is_armed() ? 1.0 : 0.0;
+    for (auto & [channel, value] : data.inputs) value = io->input(channel);
+  }
+}
+
+void CanopenSystem::write_gpios()
+{
+  if (gpio_data_.empty()) return;
+  auto drivers = device_container_->get_registered_drivers();
+  for (auto & [name, data] : gpio_data_)
+  {
+    const auto proxy = std::static_pointer_cast<ros2_canopen::ProxyDriver>(drivers[data.node_id]);
+    const auto io = proxy->io_channels();
+    // A rising edge re-arms: a held 1 must not re-arm the device at its next loss.
+    const bool rearm = data.rearm > 0.5;
+    if (rearm && !(data.last_rearm > 0.5)) proxy->rearm();
+    data.last_rearm = data.rearm;
+    for (const auto & [channel, value] : data.outputs) io->set_output(channel, value);
+  }
+}
+
+hardware_interface::CallbackReturn CanopenSystem::on_deactivate(
+  const rclcpp_lifecycle::State & /*previous_state*/)
+{
+  // TODO(anyone): prepare the robot to stop receiving commands
+
+  return CallbackReturn::SUCCESS;
+}
+
 hardware_interface::return_type CanopenSystem::read(
   const rclcpp::Time & /*time*/, const rclcpp::Duration & /*period*/)
 {
@@ -301,13 +391,15 @@ hardware_interface::return_type CanopenSystem::read(
 
   // rpdo has a queue of messages, we read the latest one
 
+  read_gpios();
+
   return hardware_interface::return_type::OK;
 }
 
 hardware_interface::return_type CanopenSystem::write(
   const rclcpp::Time & /*time*/, const rclcpp::Duration & /*period*/)
 {
-  // TODO(anyone): write robot's commands'
+  write_gpios();
   auto drivers = device_container_->get_registered_drivers();
 
   for (auto it = canopen_data_.begin(); it != canopen_data_.end(); ++it)
