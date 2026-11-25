@@ -36,7 +36,8 @@ enum class IoType : uint8_t
   U32,
   I8,
   I16,
-  I32
+  I32,
+  U64  ///< input only, read 32 bits at a time (shift)
 };
 
 /// One named channel over a PDO-mapped object: an input when the device
@@ -52,6 +53,8 @@ struct IoChannelConfig
   int bit{-1};
   double scale{1.0};
   double offset{0.0};
+  /// u64 only: the bit the 32 bits read start at, 0 or 32 (a double holds 53).
+  int shift{0};
   bool output{false};
   /// Output only: hold keeps the last value written, otherwise fallback is
   /// written while the device is disarmed or the channel uncommanded (NaN).
@@ -69,6 +72,7 @@ struct IoChannelConfig
 /// Config (the node's `channels` map in bus.yml):
 ///   <name>: {index: 0x6200, sub_index: 1, type: u8, bit: 0, fallback: 0}
 ///   <name>: {index: 0x6411, sub_index: 1, type: i16, scale: 0.5, fallback: hold}
+///   <name>: {index: 0x2180, type: u64, shift: 32}   # the upper half of an input
 /// An output needs a fallback (a value, or hold).
 class IoChannels
 {
