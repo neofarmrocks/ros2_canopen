@@ -266,6 +266,19 @@ hardware_interface::CallbackReturn Cia402System::on_activate(
 hardware_interface::CallbackReturn Cia402System::on_deactivate(
   const rclcpp_lifecycle::State & previous_state)
 {
+  // Quick stop every drive before the commands stop: a synced motor ramps for
+  // stop_cycles, then drops the power.
+  // Limit: no wait for the ramp; shutdown right after cuts it short, and
+  // the drive's own heartbeat consumer reaction takes over.
+  if (device_container_)
+  {
+    auto drivers = device_container_->get_registered_drivers();
+    for (const auto & [key, motor] : motor_data_)
+    {
+      std::static_pointer_cast<ros2_canopen::Cia402Driver>(drivers[key.first])
+        ->halt_motor(static_cast<uint8_t>(key.second));
+    }
+  }
   return CanopenSystem::on_deactivate(previous_state);
 }
 
