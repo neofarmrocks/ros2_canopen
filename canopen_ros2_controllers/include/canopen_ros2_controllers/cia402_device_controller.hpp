@@ -100,6 +100,13 @@ protected:
           std_srvs::srv::Trigger::Response::SharedPtr response)
         {
           response->success = false;
+          if (!interfaces_claimed())
+          {
+            RCLCPP_WARN(
+              this->get_node()->get_logger(), "Command %d refused: the controller is not active",
+              cmd);
+            return;
+          }
           const bool sent = command_interfaces_[cmd].set_value(kCommandValue);
           if (!sent)
           {
@@ -109,6 +116,10 @@ protected:
 
           while (rclcpp::ok())
           {
+            if (!interfaces_claimed())
+            {
+              return;  // deactivated while waiting: the interfaces are released
+            }
             const auto fbk_value = command_interfaces_[fbk].get_optional<double>();
             if (fbk_value && !std::isnan(*fbk_value))
             {

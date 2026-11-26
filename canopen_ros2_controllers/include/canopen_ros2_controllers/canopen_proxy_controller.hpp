@@ -24,6 +24,7 @@
 #include "canopen_interfaces/srv/co_write.hpp"
 #include "canopen_ros2_controllers/visibility_control.h"
 #include "controller_interface/controller_interface.hpp"
+#include "lifecycle_msgs/msg/state.hpp"
 #include "rclcpp_lifecycle/node_interfaces/lifecycle_node_interface.hpp"
 #include "rclcpp_lifecycle/state.hpp"
 #include "realtime_tools/realtime_buffer.hpp"
@@ -99,6 +100,16 @@ public:
   using ControllerNMTStateMsg = std_msgs::msg::String;
 
 protected:
+  /// True while the controller is active: command_interfaces_ holds the claimed
+  /// interfaces only then (empty before activation and after deactivation), so a
+  /// service callback must not index it otherwise.
+  // ponytail: check then use, a deactivation between the two still races; a lock
+  // shared with on_deactivate if services ever run during a controller switch.
+  bool interfaces_claimed() const
+  {
+    return get_lifecycle_state().id() == lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE;
+  }
+
   std::string joint_name_;
 
   // Command subscribers
