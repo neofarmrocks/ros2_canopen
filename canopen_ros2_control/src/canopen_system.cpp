@@ -79,7 +79,11 @@ hardware_interface::CallbackReturn CanopenSystem::on_configure(
   const rclcpp_lifecycle::State & previous_state)
 {
   executor_ = std::make_shared<rclcpp::executors::MultiThreadedExecutor>();
-  device_container_ = std::make_shared<ros2_canopen::DeviceContainer>(executor_);
+  // One container per hardware component: two buses in one controller_manager
+  // would otherwise share <ns>/device_container, and a driver's init_driver call
+  // could reach the other bus's container.
+  device_container_ = std::make_shared<ros2_canopen::DeviceContainer>(
+    executor_, info_.name + "_device_container");
   executor_->add_node(device_container_);
 
   // threads
