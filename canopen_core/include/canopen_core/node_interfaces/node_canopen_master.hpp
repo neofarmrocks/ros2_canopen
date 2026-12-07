@@ -17,6 +17,7 @@
 
 #include <pthread.h>
 #include <sched.h>
+#include <csignal>
 #include <yaml-cpp/yaml.h>
 #include <atomic>
 #include <lely/coapp/master.hpp>
@@ -244,6 +245,7 @@ public:
 
     io_guard_ = std::make_unique<lely::io::IoGuard>();
     ctx_ = std::make_unique<lely::io::Context>();
+    install_wake_handler();
     poll_ = std::make_unique<lely::io::Poll>(*ctx_);
     loop_ = std::make_unique<lely::ev::Loop>(poll_->get_poll());
 
@@ -337,6 +339,31 @@ public:
 
     this->deactivate(true);
     this->activated_.store(false);
+  }
+
+  /**
+   * @brief Install a process-wide no-op handler for lely's poll wake-up signal
+   *
+   * lely's io_poll_fini restores the SIGUSR1 action its io_poll_init found.
+   * With two masters in one process, the first one cleaned up can restore
+   * SIG_DFL under the other, whose next wake-up (pthread_kill SIGUSR1) then
+   * kills the process. Installed before any poll, this handler is what every
+   * poll restores. Not SIG_IGN: an ignored signal is discarded and would no
+   * longer interrupt epoll_pwait.
+   */
+  static void install_wake_handler()
+  {
+    static const bool installed = []
+    {
+      struct sigaction act = {};
+      act.sa_handler = [](int) {};
+      sigemptyset(&act.sa_mask);
+      return sigaction(SIGUSR1, &act, nullptr) == 0;
+    }();
+    if (!installed)
+    {
+      throw MasterException("Activate: cannot install the SIGUSR1 wake-up handler");
+    }
   }
 
   /**
