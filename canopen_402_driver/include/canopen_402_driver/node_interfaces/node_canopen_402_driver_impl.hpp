@@ -32,6 +32,29 @@ using namespace ros2_canopen::node_interfaces;
 using namespace std::placeholders;
 
 template <class NODETYPE>
+bool NodeCanopen402Driver<NODETYPE>::powered()
+{
+  if (this->is_armed())
+  {
+    for (const auto & channel : channels_)
+    {
+      if (!channel.motor) continue;
+      switch (ros2_canopen::cia402::decode_statusword(channel.motor->statusword()))
+      {
+        case ros2_canopen::cia402::Cia402State::SwitchedOn:
+        case ros2_canopen::cia402::Cia402State::OperationEnabled:
+        case ros2_canopen::cia402::Cia402State::QuickStopActive:
+        case ros2_canopen::cia402::Cia402State::FaultReactionActive:
+          return true;
+        default:
+          break;
+      }
+    }
+  }
+  return NodeCanopenProxyDriver<NODETYPE>::powered();
+}
+
+template <class NODETYPE>
 NodeCanopen402Driver<NODETYPE>::NodeCanopen402Driver(NODETYPE * node)
 : ros2_canopen::node_interfaces::NodeCanopenProxyDriver<NODETYPE>(node)
 {
@@ -631,9 +654,11 @@ void NodeCanopen402Driver<NODETYPE>::add_to_master()
     motors.push_back(motor);
     channels_[ch].motor = motor;
   }
+  // Replaces the io channels' own step (proxy add_to_master): stepped here too.
   this->lely_driver_->set_sync_function(
-    [motors]()
+    [motors, io = this->io_]()
     {
+      if (io) io->step();
       for (const auto & motor : motors)
       {
         motor->step();
