@@ -95,6 +95,9 @@ public:
   bool is_armed() { return node_canopen_402_driver_->is_armed(); }
   /// Arm the device again after a loss; no effect while it is absent.
   void rearm() { node_canopen_402_driver_->rearm(); }
+
+  /// The drive's io channels (inputs it maps besides CiA 402); null if none.
+  std::shared_ptr<IoChannels> io_channels() { return node_canopen_402_driver_->io_channels(); }
   bool init_motor(uint8_t channel = 0) { return node_canopen_402_driver_->init_motor(channel); }
 
   bool recover_motor(uint8_t channel = 0)

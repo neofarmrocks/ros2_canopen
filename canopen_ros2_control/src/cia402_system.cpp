@@ -383,8 +383,15 @@ hardware_interface::CallbackReturn Cia402System::on_activate(
     if (m.channel_states.empty() && m.channel_commands.empty()) continue;
     const auto motor = std::static_pointer_cast<ros2_canopen::Cia402Driver>(drivers[key.first])
                          ->motor(static_cast<uint8_t>(key.second));
-    const auto states = motor ? motor->stateChannels() : std::vector<std::string>{};
-    const auto commands = motor ? motor->commandChannels() : std::vector<std::string>{};
+    auto states = motor ? motor->stateChannels() : std::vector<std::string>{};
+    // A drive's io inputs (its digital inputs, say) are joint states too.
+    const auto io =
+      std::static_pointer_cast<ros2_canopen::Cia402Driver>(drivers[key.first])->io_channels();
+    for (const auto & entry : m.channel_states)
+    {
+      if (io && io->has_input(entry.first)) states.push_back(entry.first);
+    }
+    auto commands = motor ? motor->commandChannels() : std::vector<std::string>{};
     const auto served = [](const std::vector<std::string> & names, const std::string & name)
     { return std::find(names.begin(), names.end(), name) != names.end(); };
     for (const auto & group :
@@ -467,7 +474,11 @@ hardware_interface::return_type Cia402System::read(
     }
     // A fault no EMCY named reads 0x1000, the generic error.
     m.fault = faulted ? (code != 0 ? code : 0x1000) : 0.0;
-    for (auto & [name, value] : m.channel_states) value = motor->channelState(name);
+    const auto io = motion_controller_driver->io_channels();
+    for (auto & [name, value] : m.channel_states)
+    {
+      value = io && io->has_input(name) ? io->input(name) : motor->channelState(name);
+    }
   }
 
   return ret_val;
@@ -476,6 +487,7 @@ hardware_interface::return_type Cia402System::read(
 hardware_interface::return_type Cia402System::write(
   const rclcpp::Time & time, const rclcpp::Duration & period)
 {
+  write_gpios();
   auto drivers = device_container_->get_registered_drivers();
 
   // Process NMT commands per node (not per channel)

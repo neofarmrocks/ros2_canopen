@@ -96,6 +96,7 @@ public:
   virtual bool enterModeAndWait(uint16_t mode);
   virtual bool isModeSupported(uint16_t mode);
   virtual uint16_t getMode();
+  uint16_t statusword() const override { return status_word_; }
   bool readState();
 
   /**
