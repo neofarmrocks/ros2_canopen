@@ -25,6 +25,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "canopen_402_driver/cia402_axis.hpp"
@@ -32,6 +33,7 @@
 #include "canopen_402_driver/drive_extension.hpp"
 #include "canopen_402_driver/drive_objects.hpp"
 #include "canopen_402_driver/home_on_current_position.hpp"
+#include "canopen_402_driver/motor_group.hpp"
 #include "canopen_base_driver/lely_driver_bridge.hpp"
 
 namespace ros2_canopen
@@ -84,6 +86,11 @@ struct SyncedMotorConfig
   std::shared_ptr<void> extension_library;
   /// Runs the drive in its manufacturer mode instead of initial_mode, configured.
   std::shared_ptr<DriveExtension> extension;
+  /// The group this motor is a member of, null for none; joined by the motor.
+  std::shared_ptr<MotorGroupHandle> group;
+  size_t group_member{0};
+  /// |position scale|: device counts per joint unit, handed to the group.
+  double counts_per_unit{1.0};
 };
 
 /// A CiA 402 motor stepped once per SYNC on the CANopen thread (cia402_engine:
@@ -103,6 +110,7 @@ public:
   SyncedMotor402(
     std::shared_ptr<LelyDriverBridge> driver, const SyncedMotorConfig & config,
     uint8_t channel = 0);
+  ~SyncedMotor402() override;
 
   /// One SYNC: sample, step, write. CANopen thread only.
   void step();
@@ -170,6 +178,7 @@ private:
     uint32_t homing_done{0};  ///< answered homing requests
     bool sto{false};
     std::array<double, kExtensionChannels> extension_states{};
+    std::array<double, kGroupStates> group_states{};
     cia402::Cia402Output out;
   };
 
@@ -190,6 +199,10 @@ private:
   void step_drive_objects(bool present, double torque_limit);
   /// The extension's step, its bits into in.mode_bits; CANopen thread.
   void step_extension(cia402::Cia402Input & in, const Request & r);
+  /// The group's step before the axis: its stop, enable hold and target; CANopen thread.
+  void step_group(cia402::Cia402Input & in, int32_t velocity, int16_t effort);
+  /// An SDO write for the group (1, 2 or 4 bytes); CANopen thread.
+  void submit_group_write(uint16_t object, uint8_t sub_index, uint32_t value, uint8_t bytes);
   /// 0x6060 of the mode the axis runs.
   int8_t operating_mode_byte() const;
 
@@ -222,6 +235,10 @@ private:
   bool write_target_{true};   ///< false: a manufacturer mode with no target mapped
   bool bits_refused_{false};  ///< bits outside kExtensionModeBits were dropped
   bool torque_tripped_{false};
+  bool following_error_{false};            ///< latched by the axis at the last SYNC
+  MotorGroup * group_{nullptr};            ///< config_.group's, null for none
+  bool locks_mode_{false};                 ///< the group keeps the initial mode
+  std::vector<std::string> group_states_;  ///< its state channels
   cia402::Cia402Mode mode_;
   int applied_mode_{-1};
   uint16_t target_index_{0};
