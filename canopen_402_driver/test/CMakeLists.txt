@@ -33,3 +33,7 @@ ament_add_gtest(test_home_on_current_position test_home_on_current_position.cpp)
 target_link_libraries(test_home_on_current_position lely_motion_controller_bridge)
 ament_add_gtest(test_drive_objects test_drive_objects.cpp)
 target_link_libraries(test_drive_objects lely_motion_controller_bridge)
+
+# Motor groups: the registry and what a group may change of its members.
+ament_add_gtest(test_motor_group test_motor_group.cpp)
+target_link_libraries(test_motor_group lely_motion_controller_bridge)
