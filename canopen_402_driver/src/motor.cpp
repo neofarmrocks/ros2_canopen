@@ -50,12 +50,10 @@ uint16_t Motor402::getMode()
 
 bool Motor402::isModeSupportedByDevice(uint16_t mode)
 {
+  if (mode == 0 || mode > 32) return false;
   uint32_t supported_modes =
     driver->universal_get_value<uint32_t>(get_channel_index(supported_drive_modes_index), 0x0);
-  bool supported = supported_modes & (1 << (mode - 1));
-  bool below_max = mode <= 32;
-  bool above_min = mode > 0;
-  return below_max && above_min && supported;
+  return supported_modes & (1U << (mode - 1));
 }
 void Motor402::registerMode(uint16_t id, const ModeSharedPtr & m)
 {
@@ -199,6 +197,12 @@ bool Motor402::switchState(const State402::InternalState & target)
     {
       this->diag_collector_->addf("cia402_state", "State switched to: %d", next);
     }
+    // Transition 15 needs a rising edge on the fault reset bit, which an earlier failed reset
+    // can have left set: clear it for one write (handleWrite) before setting it.
+    if (state == State402::Fault)
+    {
+      start_fault_reset_ = true;
+    }
     lock.unlock();
     if (state != next && !state_handler_.waitForNewState(abstime, state))
     {
@@ -240,10 +244,20 @@ bool Motor402::readState()
     mode_id_ = new_mode;
     mode_cond_.notify_all();
   }
+  // Called every period: log a mismatch only when it starts or either mode changes.
+  std::optional<std::pair<uint16_t, uint16_t>> mismatch;
   if (selected_mode_ && selected_mode_->mode_id_ != new_mode)
   {
-    RCLCPP_INFO(rclcpp::get_logger("canopen_402_driver"), "Mode does not match.");
+    mismatch.emplace(selected_mode_->mode_id_, new_mode);
   }
+  if (mismatch && mismatch != logged_mode_mismatch_)
+  {
+    RCLCPP_WARN(
+      rclcpp::get_logger("canopen_402_driver"),
+      "Mode does not match (channel %u): selected %u, drive reports %d.", channel_, mismatch->first,
+      static_cast<int8_t>(mismatch->second));
+  }
+  logged_mode_mismatch_ = mismatch;
   if (sw & (1 << State402::SW_Internal_limit))
   {
     if (old_sw & (1 << State402::SW_Internal_limit))
