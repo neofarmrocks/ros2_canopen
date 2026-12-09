@@ -169,6 +169,8 @@ std::vector<hardware_interface::StateInterface> Cia402System::export_state_inter
       info_.joints[i].name, "present", &motor_data_[motor_key].present));
     state_interfaces.emplace_back(hardware_interface::StateInterface(
       info_.joints[i].name, "armed", &motor_data_[motor_key].armed));
+    state_interfaces.emplace_back(hardware_interface::StateInterface(
+      info_.joints[i].name, "homing", &motor_data_[motor_key].homing));
   }
 
   return state_interfaces;
@@ -231,6 +233,14 @@ std::vector<hardware_interface::CommandInterface> Cia402System::export_command_i
       info_.joints[i].name, "recover_cmd", &motor_data_[motor_key].recover.ons_cmd));
     command_interfaces.emplace_back(hardware_interface::CommandInterface(
       info_.joints[i].name, "recover_fbk", &motor_data_[motor_key].recover.resp));
+
+    // home on the current position
+    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+      info_.joints[i].name, "home_cmd", &motor_data_[motor_key].home.ons_cmd));
+    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+      info_.joints[i].name, "home_fbk", &motor_data_[motor_key].home.resp));
+    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+      info_.joints[i].name, "home_offset", &motor_data_[motor_key].home_offset));
 
     // set position mode
     command_interfaces.emplace_back(hardware_interface::CommandInterface(
@@ -320,6 +330,7 @@ hardware_interface::return_type Cia402System::read(
     motor_data_[it->first].actual_effort = motion_controller_driver->get_effort(channel);
     motor_data_[it->first].present = motion_controller_driver->is_present() ? 1.0 : 0.0;
     motor_data_[it->first].armed = motion_controller_driver->is_armed() ? 1.0 : 0.0;
+    motor_data_[it->first].homing = motion_controller_driver->get_homing_result(channel);
   }
 
   return ret_val;
@@ -381,6 +392,10 @@ hardware_interface::return_type Cia402System::write(
     handleHalt(node_id, channel, motion_controller_driver);
     handleInit(node_id, channel, motion_controller_driver);
     handleRecover(node_id, channel, motion_controller_driver);
+    runAsync(
+      motor, motor.home,
+      [driver = motion_controller_driver, channel, offset = motor.home_offset]()
+      { return std::isfinite(offset) && driver->home_motor(offset, channel); });
     switchModes(node_id, channel, motion_controller_driver);
 
     if (motor.armed < 0.5)
@@ -401,6 +416,7 @@ hardware_interface::return_type Cia402System::write(
     switch (mode)
     {
       case MotorBase::No_Mode:
+      case MotorBase::Homing:  // Motor402's own homing: no target
         break;
       case MotorBase::Profiled_Position:
       case MotorBase::Cyclic_Synchronous_Position:
