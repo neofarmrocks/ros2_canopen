@@ -25,6 +25,12 @@
 #ifndef CANOPEN_ROS2_CONTROL__CIA402_SYSTEM_HPP_
 #define CANOPEN_ROS2_CONTROL__CIA402_SYSTEM_HPP_
 
+#include <chrono>
+#include <cmath>
+#include <future>
+#include <limits>
+#include <utility>
+
 #include "canopen_402_driver/cia402_driver.hpp"
 #include "canopen_ros2_control/canopen_system.hpp"
 
@@ -62,8 +68,11 @@ struct MotorNodeData
   double actual_position;
   double actual_speed;
   double actual_effort;
+  double present{0.0};  // booted, alive and a PDO received
+  double armed{0.0};    // commands reach the device
 
   // basic control
+  MotorTriggerCommand rearm;
   MotorTriggerCommand init;
   MotorTriggerCommand halt;
   MotorTriggerCommand recover;
@@ -78,6 +87,12 @@ struct MotorNodeData
 
   // setpoint
   MotorTarget target;
+
+  // The blocking command (init, recover or a mode switch) running on its own
+  // thread, so write() never waits for the drive, and the command it answers.
+  // One at a time per motor: they all drive the same controlword.
+  std::future<bool> busy;
+  MotorTriggerCommand * busy_command{nullptr};
 };
 
 using namespace ros2_canopen;
@@ -113,6 +128,14 @@ public:
   CANOPEN_ROS2_CONTROL__VISIBILITY_PUBLIC
   hardware_interface::return_type write(const rclcpp::Time & time, const rclcpp::Duration & period);
 
+  /// A released position, velocity or effort interface goes to NaN (no
+  /// command): a controller deactivated while its device stays armed leaves
+  /// its last value behind otherwise, and a velocity would keep running.
+  CANOPEN_ROS2_CONTROL__VISIBILITY_PUBLIC
+  hardware_interface::return_type perform_command_mode_switch(
+    const std::vector<std::string> & start_interfaces,
+    const std::vector<std::string> & stop_interfaces) override;
+
 protected:
   // can stuff
   // Map from (node_id, channel) to motor data for multi-channel support
@@ -139,6 +162,33 @@ private:
     uint id, uint channel, const std::shared_ptr<ros2_canopen::Cia402Driver> & driver);
 
   void initDeviceContainer();
+
+  /// Answer the motor's running command once it is done.
+  static void finishBusy(MotorNodeData & m)
+  {
+    if (m.busy.valid() && m.busy.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+    {
+      m.busy_command->set_response(m.busy.get());
+      m.busy_command = nullptr;
+    }
+  }
+
+  /// Start f on its own thread if c is commanded. A command arriving while
+  /// another runs on the same motor is refused, never queued nor run alongside.
+  // ponytail: one thread per command, a worker if commands become frequent.
+  template <typename F>
+  static void runAsync(MotorNodeData & m, MotorTriggerCommand & c, F && f)
+  {
+    if (!c.is_commanded()) return;
+    if (m.busy.valid())
+    {
+      c.set_response(false);
+      return;
+    }
+    c.resp = std::numeric_limits<double>::quiet_NaN();
+    m.busy_command = &c;
+    m.busy = std::async(std::launch::async, std::forward<F>(f));
+  }
 };
 
 }  // namespace canopen_ros2_control
