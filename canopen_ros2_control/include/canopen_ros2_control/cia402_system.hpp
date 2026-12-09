@@ -204,7 +204,7 @@ private:
 
   /// Start f on its own thread if c is commanded. A command arriving while
   /// another runs on the same motor is refused, never queued nor run alongside.
-  // ponytail: one thread per command, a worker if commands become frequent.
+  // Limit: one thread per command, a worker if commands become frequent.
   template <typename F>
   static void runAsync(MotorNodeData & m, MotorTriggerCommand & c, F && f)
   {

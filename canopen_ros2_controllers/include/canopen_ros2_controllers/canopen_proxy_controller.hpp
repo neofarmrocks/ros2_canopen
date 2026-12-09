@@ -103,7 +103,7 @@ protected:
   /// True while the controller is active: command_interfaces_ holds the claimed
   /// interfaces only then (empty before activation and after deactivation), so a
   /// service callback must not index it otherwise.
-  // ponytail: check then use, a deactivation between the two still races; a lock
+  // Limit: check then use, a deactivation between the two still races; a lock
   // shared with on_deactivate if services ever run during a controller switch.
   bool interfaces_claimed() const
   {

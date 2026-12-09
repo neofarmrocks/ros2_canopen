@@ -389,7 +389,7 @@ hardware_interface::CallbackReturn Cia402System::on_deactivate(
 {
   // Quick stop every drive before the commands stop: a synced motor ramps for
   // stop_cycles, then drops the power.
-  // ponytail: no wait for the ramp; shutdown right after cuts it short, and
+  // Limit: no wait for the ramp; shutdown right after cuts it short, and
   // the drive's own heartbeat consumer reaction takes over.
   if (device_container_)
   {
