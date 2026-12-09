@@ -23,9 +23,11 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 
 #include "canopen_402_driver/cia402_axis.hpp"
 #include "canopen_402_driver/cia402_motor.hpp"
+#include "canopen_402_driver/home_on_current_position.hpp"
 #include "canopen_base_driver/lely_driver_bridge.hpp"
 
 namespace ros2_canopen
@@ -50,6 +52,16 @@ struct SyncedMotorConfig
   uint32_t command_timeout_cycles{0};
   /// How long init, recover, enable and a mode switch wait for the drive.
   std::chrono::milliseconds wait_timeout{5000};
+  /// Homing on the current position: 0x6098 method (35 or 37), 0 for none.
+  int8_t homing_method{0};
+  /// SYNC cycles for the SDO writes, the switch to mode 6 and the return.
+  uint32_t homing_mode_switch_cycles{100};
+  /// SYNC cycles from the start bit to bit 12 or 13.
+  uint32_t homing_timeout_cycles{200};
+  /// SYNC cycles for the 0x1010:3 "save" after an attained homing; 0: no save.
+  uint32_t homing_save_cycles{0};
+  /// How long handleHome waits for the outcome.
+  std::chrono::milliseconds homing_wait_timeout{15000};
   /// SYNC cycles a moving axis holds a mode switch back, without a command,
   /// before switching anyway.
   uint32_t mode_switch_wait_cycles{100};
@@ -98,7 +110,9 @@ public:
   bool handleRecover() override;
   bool handleEnable() override;
   bool handleDisable() override;
+  bool handleHome(double offset) override;
   bool requestMode(uint16_t mode) override;
+  uint8_t homingResult() const override;
 
   double get_position() const override;
   double get_speed() const override;
@@ -114,7 +128,9 @@ private:
     uint32_t fault_reset_count{0};
     double target{std::numeric_limits<double>::quiet_NaN()};
     uint32_t write_count{0};
-    int mode{-1};  ///< mode wanted, -1 for the initial one
+    int mode{-1};            ///< mode wanted, -1 for the initial one
+    uint32_t home_count{0};  ///< bumped once per homing request
+    int32_t home_offset{0};
   };
 
   struct Feedback
@@ -124,8 +140,11 @@ private:
     int16_t effort{0};  ///< 0x6077 when mapped
     int8_t mode_display{0};
     bool armed{false};
-    int applied_mode{-1};  ///< Request::mode the axis runs
-    uint64_t steps{0};     ///< steps done
+    int applied_mode{-1};      ///< Request::mode the axis runs
+    int8_t operating_mode{0};  ///< 0x6060 of the mode the axis runs, not homing's 6
+    uint64_t steps{0};         ///< steps done
+    uint8_t homing_result{0};
+    uint32_t homing_done{0};  ///< answered homing requests
     cia402::Cia402Output out;
   };
 
@@ -134,8 +153,14 @@ private:
   bool mapped_to_device(uint16_t base, uint8_t sub = 0) const;
   /// Ask for Operation Enabled (with a fault reset) and wait for the outcome.
   bool enable(bool fault_reset);
-  /// Wait until done(feedback) holds, or the wait timeout.
-  bool wait(const std::function<bool(const Feedback &)> & done);
+  /// Wait until done(feedback) holds, or timeout (the wait timeout by default).
+  bool wait(
+    const std::function<bool(const Feedback &)> & done,
+    std::optional<std::chrono::milliseconds> timeout = std::nullopt);
+  /// 0x607C then 0x6098 by SDO; CANopen thread, answers through objects_*.
+  void submit_home_objects(int32_t offset);
+  /// 0x1010:3 "save"; CANopen thread, answers through objects_*.
+  void submit_save();
 
   std::shared_ptr<LelyDriverBridge> driver_;
   SyncedMotorConfig config_;
@@ -150,6 +175,11 @@ private:
   cia402::Cia402Axis axis_;
   cia402::CspCommandStream csp_;
   cia402::CommandWatch command_watch_{0};
+  cia402::HomeOnCurrentPosition homing_{0, 0, 1};
+  cia402::HomeRequests home_requests_;
+  bool objects_written_{false};  ///< homing SDO confirmed (CANopen thread)
+  bool objects_failed_{false};
+  uint32_t sdo_generation_{0};  ///< answers of an earlier submission are ignored
   bool command_stale_{false};
   cia402::ModeSwitchGate switch_gate_{0};
   cia402::TorqueGuard torque_guard_{1};
