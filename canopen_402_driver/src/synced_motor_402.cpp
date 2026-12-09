@@ -190,6 +190,34 @@ SyncedMotor402::SyncedMotor402(
   homing_ = cia402::HomeOnCurrentPosition(
     config.homing_mode_switch_cycles, config.homing_timeout_cycles, cia402::mode_byte(mode_),
     config.homing_save_cycles);
+  if (config.group)
+  {
+    MotorGroup & group = *config.group->group;
+    group_states_ = group.states();
+    if (group_states_.size() > kGroupStates)
+    {
+      throw std::runtime_error(
+        "group: at most " + std::to_string(kGroupStates) + " state channels");
+    }
+    MemberLink link;
+    link.mode = operating_mode_byte();
+    link.counts_per_unit = config.counts_per_unit;
+    link.request = [this]()
+    {
+      std::scoped_lock lock(mutex_);
+      return MemberRequest{request_.target, request_.write_count};
+    };
+    link.write = [this](uint16_t object, uint8_t sub_index, uint32_t value, uint8_t bytes)
+    { submit_group_write(object, sub_index, value, bytes); };
+    group.join(config.group_member, link);
+    group_ = &group;
+    locks_mode_ = group.locks_mode();
+  }
+}
+
+SyncedMotor402::~SyncedMotor402()
+{
+  if (group_) group_->leave(config_.group_member);
 }
 
 bool SyncedMotor402::mapped_from_device(uint16_t base, uint8_t sub) const
@@ -234,7 +262,21 @@ void SyncedMotor402::step()
   step_drive_objects(driver_->is_present(), r.torque_limit);
   if (sto_.take_fault_reset(r.enable, armed)) ++sto_fault_resets_;
   // The resets the STO asked for count as requested ones from here on.
-  const uint32_t fault_resets = r.fault_reset_count + sto_fault_resets_;
+  uint32_t fault_resets = r.fault_reset_count + sto_fault_resets_;
+  bool homing_allowed = true;
+  if (group_)
+  {
+    // The group may run this motor on another member's command, hold its
+    // fault resets and forbid a homing; restrict() keeps the last two holds.
+    const MemberCommand own{{r.target, r.write_count}, fault_resets, true};
+    MemberCommand command = own;
+    group_->before(config_.group_member, command);
+    command = restrict(own, command);
+    r.target = command.request.target;
+    r.write_count = command.request.write_count;
+    fault_resets = command.fault_reset_count;
+    homing_allowed = command.homing_allowed;
+  }
 
   // Not during a homing, which hands the drive back in the mode it started
   // from, and not on a moving axis: the mode left first runs without a
@@ -319,7 +361,9 @@ void SyncedMotor402::step()
   hin.statusword = in.statusword;
   hin.mode_display = in.mode_display;
   hin.request_count = home_requests_.step(
-    r.home_count, config_.homing_method == 0 || !armed || std::isfinite(r.target), !homing_.idle());
+    r.home_count,
+    config_.homing_method == 0 || !armed || std::isfinite(r.target) || !homing_allowed,
+    !homing_.idle());
   hin.objects_written = objects_written_;
   hin.objects_failed = objects_failed_;
   const auto hout = homing_.step(hin);
@@ -330,7 +374,10 @@ void SyncedMotor402::step()
   // A drive still in mode 6 gets no set-point either: bit 4 would start a homing.
   in.homing = homing || (driver_->is_present() && in.mode_display == kHomingMode);
 
+  if (group_) step_group(in, velocity, effort);
+
   cia402::Cia402Output out = axis_.step(in);
+  following_error_ = out.following_error;
   if (homing)
   {
     out.mode = hout.mode;
@@ -391,7 +438,8 @@ bool SyncedMotor402::isModeSupported(uint16_t mode)
 
 bool SyncedMotor402::enterModeAndWait(uint16_t mode)
 {
-  if (!isModeSupported(mode)) return false;
+  // A group member keeps its mode: the others run on its targets.
+  if (!isModeSupported(mode) || (locks_mode_ && mode != config_.initial_mode)) return false;
   {
     std::scoped_lock lock(mutex_);
     request_.mode = mode;
@@ -651,6 +699,66 @@ void SyncedMotor402::step_extension(cia402::Cia402Input & in, const Request & r)
   feedback_.extension_states = over.states;
 }
 
+void SyncedMotor402::step_group(cia402::Cia402Input & in, int32_t velocity, int16_t effort)
+{
+  MemberSample sample;
+  sample.present = driver_->is_present();
+  sample.armed = in.armed;
+  sample.sto_active = sto_.active();
+  sample.enable = in.enable;
+  sample.statusword = in.statusword;
+  sample.position = in.actual_position;
+  sample.velocity = velocity;
+  sample.effort = effort;
+  sample.fault_reset_count = in.fault_reset_count;
+  sample.following_error = following_error_;
+  sample.torque_tripped = torque_tripped_;
+  sample.has_target = in.has_target;
+  sample.target_position = in.target_position;
+  MemberOverride over;
+  group_->after(config_.group_member, sample, over);
+  // Restrict only: a group stops and holds back, it never enables.
+  in.external_stop = in.external_stop || over.stop;
+  in.enable = in.enable && !over.hold_enable;
+  if (over.target_position && mode_ == cia402::Cia402Mode::CyclicPosition)
+  {
+    in.target_position = *over.target_position;
+  }
+  std::scoped_lock lock(mutex_);
+  feedback_.group_states = over.states;
+}
+
+void SyncedMotor402::submit_group_write(
+  uint16_t object, uint8_t sub_index, uint32_t value, uint8_t bytes)
+{
+  const auto logger = rclcpp::get_logger("canopen_402_driver");
+  const auto done = [logger, object, sub_index](uint8_t, uint16_t, uint8_t, std::error_code ec)
+  {
+    if (ec)
+    {
+      RCLCPP_WARN(
+        logger, "Group write to %s:%u: %s", hex(object).c_str(), sub_index, ec.message().c_str());
+    }
+  };
+  std::error_code ec;
+  try
+  {
+    if (bytes == 1)
+      driver_->SubmitWrite(object, sub_index, static_cast<uint8_t>(value), done, kSdoTimeout, ec);
+    else if (bytes == 2)
+      driver_->SubmitWrite(object, sub_index, static_cast<uint16_t>(value), done, kSdoTimeout, ec);
+    else if (bytes == 4)
+      driver_->SubmitWrite(object, sub_index, value, done, kSdoTimeout, ec);
+    else
+      ec = std::make_error_code(std::errc::invalid_argument);
+  }
+  catch (const std::exception &)
+  {
+    ec = std::make_error_code(std::errc::not_enough_memory);
+  }
+  if (ec) done(0, 0, 0, ec);
+}
+
 uint16_t SyncedMotor402::statusword() const
 {
   std::scoped_lock lock(mutex_);
@@ -666,6 +774,7 @@ std::vector<std::string> SyncedMotor402::stateChannels() const
 {
   std::vector<std::string> names = extension_states_;
   if (sto_.configured()) names.emplace_back(kStoChannel);
+  names.insert(names.end(), group_states_.begin(), group_states_.end());
   return names;
 }
 
@@ -685,6 +794,11 @@ double SyncedMotor402::channelState(const std::string & name) const
     return feedback_.extension_states[static_cast<size_t>(it - extension_states_.begin())];
   }
   if (name == kStoChannel && sto_.configured()) return feedback_.sto ? 1.0 : 0.0;
+  const auto group = std::find(group_states_.begin(), group_states_.end(), name);
+  if (group != group_states_.end())
+  {
+    return feedback_.group_states[static_cast<size_t>(group - group_states_.begin())];
+  }
   return std::numeric_limits<double>::quiet_NaN();
 }
 
@@ -728,7 +842,8 @@ double SyncedMotor402::get_effort() const
 
 bool SyncedMotor402::requestMode(uint16_t mode)
 {
-  if (!isModeSupported(mode)) return false;
+  // A group member keeps its mode: the others run on its targets.
+  if (!isModeSupported(mode) || (locks_mode_ && mode != config_.initial_mode)) return false;
   std::scoped_lock lock(mutex_);
   request_.mode = mode;
   return true;
