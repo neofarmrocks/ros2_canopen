@@ -281,6 +281,19 @@ void NodeCanopenBaseDriver<NODETYPE>::add_to_master()
         this->bin_, std::chrono::milliseconds(this->sdo_timeout_ms_),
         std::chrono::milliseconds(this->boot_timeout_ms_));
       this->driver_ = std::static_pointer_cast<lely::canopen::BasicDriver>(this->lely_driver_);
+      // Arming policy (DeviceLink): require_rearm keeps a returning device
+      // disarmed until rearm(); arm_on_first_boot arms an always-present axis
+      // at its first boot.
+      this->lely_driver_->set_link_policy(
+        this->config_["arm_on_first_boot"] ? this->config_["arm_on_first_boot"].template as<bool>()
+                                           : true,
+        this->config_["require_rearm"] ? this->config_["require_rearm"].template as<bool>()
+                                       : false);
+      this->lely_driver_->set_supervision(
+        std::chrono::milliseconds(
+          this->config_["pdo_timeout_ms"] ? this->config_["pdo_timeout_ms"].template as<int>() : 0),
+        this->config_["nmt_recovery"] && this->config_["nmt_recovery"].template as<bool>());
+      this->lely_driver_->adopt_booted_device();
       prom->set_value(lely_driver_);
     });
 
@@ -327,10 +340,22 @@ void NodeCanopenBaseDriver<NODETYPE>::add_to_master()
     }
     if (!boot_success)
     {
-      throw DriverException(
-        std::string("Boot failed after ") + std::to_string(boot_attempts) + " attempts");
+      // A device that is not mandatory may be absent (a removable tool): the
+      // rest of the bus runs, and it boots whenever it appears.
+      const bool mandatory =
+        this->config_["mandatory"] && this->config_["mandatory"].template as<bool>();
+      if (mandatory)
+      {
+        throw DriverException(
+          std::string("Boot failed after ") + std::to_string(boot_attempts) + " attempts");
+      }
+      RCLCPP_WARN(
+        this->node_->get_logger(),
+        "Boot failed after %d attempts; not mandatory, waiting for the device to appear",
+        boot_attempts);
     }
   }
+  this->lely_driver_->enable_boot_retry();
 
   if (diagnostic_enabled_.load())
   {
