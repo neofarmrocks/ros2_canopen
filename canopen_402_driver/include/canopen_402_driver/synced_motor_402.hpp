@@ -15,6 +15,7 @@
 #ifndef CANOPEN_402_DRIVER__SYNCED_MOTOR_402_HPP_
 #define CANOPEN_402_DRIVER__SYNCED_MOTOR_402_HPP_
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -24,9 +25,12 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <vector>
 
 #include "canopen_402_driver/cia402_axis.hpp"
 #include "canopen_402_driver/cia402_motor.hpp"
+#include "canopen_402_driver/drive_extension.hpp"
+#include "canopen_402_driver/drive_objects.hpp"
 #include "canopen_402_driver/home_on_current_position.hpp"
 #include "canopen_base_driver/lely_driver_bridge.hpp"
 
@@ -72,6 +76,14 @@ struct SyncedMotorConfig
   /// torque_limit_cycles SYNCs quick-stops the drive until a fault reset.
   int32_t torque_limit{0};
   uint32_t torque_limit_cycles{1};
+  /// STO feedback read by SDO: state channel sto, no climb while active.
+  cia402::StoConfig sto;
+  /// A limit the drive applies, written by SDO: command channel torque_limit (N·m).
+  cia402::TorqueLimitConfig torque_limit_object;
+  /// What keeps the extension's library loaded; released after the extension.
+  std::shared_ptr<void> extension_library;
+  /// Runs the drive in its manufacturer mode instead of initial_mode, configured.
+  std::shared_ptr<DriveExtension> extension;
 };
 
 /// A CiA 402 motor stepped once per SYNC on the CANopen thread (cia402_engine:
@@ -113,6 +125,12 @@ public:
   bool handleHome(double offset) override;
   bool requestMode(uint16_t mode) override;
   uint8_t homingResult() const override;
+  uint16_t statusword() const override;
+
+  std::vector<std::string> stateChannels() const override;
+  std::vector<std::string> commandChannels() const override;
+  double channelState(const std::string & name) const override;
+  bool setChannelCommand(const std::string & name, double value) override;
 
   double get_position() const override;
   double get_speed() const override;
@@ -131,6 +149,10 @@ private:
     int mode{-1};            ///< mode wanted, -1 for the initial one
     uint32_t home_count{0};  ///< bumped once per homing request
     int32_t home_offset{0};
+    double torque_limit{std::numeric_limits<double>::quiet_NaN()};  ///< N·m, NaN: none
+    std::array<double, kExtensionChannels> extension_commands{
+      std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN()};
+    std::array<uint32_t, kExtensionChannels> extension_rises{};
   };
 
   struct Feedback
@@ -139,12 +161,15 @@ private:
     int32_t velocity{0};
     int16_t effort{0};  ///< 0x6077 when mapped
     int8_t mode_display{0};
+    uint16_t statusword{0};
     bool armed{false};
     int applied_mode{-1};      ///< Request::mode the axis runs
     int8_t operating_mode{0};  ///< 0x6060 of the mode the axis runs, not homing's 6
     uint64_t steps{0};         ///< steps done
     uint8_t homing_result{0};
     uint32_t homing_done{0};  ///< answered homing requests
+    bool sto{false};
+    std::array<double, kExtensionChannels> extension_states{};
     cia402::Cia402Output out;
   };
 
@@ -161,6 +186,12 @@ private:
   void submit_home_objects(int32_t offset);
   /// 0x1010:3 "save"; CANopen thread, answers through objects_*.
   void submit_save();
+  /// The STO object and the torque limit object, by SDO; CANopen thread.
+  void step_drive_objects(bool present, double torque_limit);
+  /// The extension's step, its bits into in.mode_bits; CANopen thread.
+  void step_extension(cia402::Cia402Input & in, const Request & r);
+  /// 0x6060 of the mode the axis runs.
+  int8_t operating_mode_byte() const;
 
   std::shared_ptr<LelyDriverBridge> driver_;
   SyncedMotorConfig config_;
@@ -183,6 +214,13 @@ private:
   bool command_stale_{false};
   cia402::ModeSwitchGate switch_gate_{0};
   cia402::TorqueGuard torque_guard_{1};
+  cia402::StoMonitor sto_{cia402::StoConfig{}};
+  cia402::TorqueLimitWriter limit_writer_{cia402::TorqueLimitConfig{}};
+  uint32_t sto_fault_resets_{0};                 ///< added to the requested ones
+  std::vector<std::string> extension_states_;    ///< its state channels
+  std::vector<std::string> extension_commands_;  ///< its command channels
+  bool write_target_{true};   ///< false: a manufacturer mode with no target mapped
+  bool bits_refused_{false};  ///< bits outside kExtensionModeBits were dropped
   bool torque_tripped_{false};
   cia402::Cia402Mode mode_;
   int applied_mode_{-1};
