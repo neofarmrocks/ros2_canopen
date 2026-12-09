@@ -14,3 +14,8 @@ nfar/motor-group
 # Other people's upstream PRs we need before upstream merges them
 upstream-pr/459  # LelyDriverBridge: initialise boot/sync flags, boot wait with a predicate
 upstream-pr/462  # fail configure instead of terminating; NMT listener race; Lely teardown order
+upstream-pr/458  # log the CiA 402 mode mismatch once, not every cycle
+upstream-pr/474  # fault reset: rising edge on every attempt; mode range check before shift
+upstream-pr/475  # initialise Motor402 / CiA 402 mode members
+upstream-pr/469  # <cmath> in cia402_slave
+upstream-pr/473  # fake CiA 402 slave: PV/CSP fixes, CSV, fault injection (vcan tests)
