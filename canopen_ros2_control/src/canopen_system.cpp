@@ -155,7 +155,10 @@ void CanopenSystem::initDeviceContainer()
     proxy_driver->register_rpdo_cb(rpdo_cb);
 
     auto emcy_cb = [&](ros2_canopen::COEmcy data, uint8_t id)
-    { canopen_data_[id].emcy_data.set_emcy(data); };
+    {
+      canopen_data_[id].emcy_data.set_emcy(data);
+      log_emcy(id, data);
+    };
     // register callback
     proxy_driver->register_emcy_cb(emcy_cb);
 
@@ -274,6 +277,21 @@ hardware_interface::CallbackReturn CanopenSystem::on_deactivate(
   return CallbackReturn::SUCCESS;
 }
 
+void CanopenSystem::log_emcy(uint8_t node_id, const ros2_canopen::COEmcy & emcy)
+{
+  if (emcy.eec == 0)
+  {
+    RCLCPP_INFO(kLogger, "NodeID: 0x%X; EMCY error reset", node_id);
+    return;
+  }
+  RCLCPP_ERROR(
+    kLogger,
+    "NodeID: 0x%X; Error code: %X; Error register: %X; Manufacturer error code: [%X, %X, %X, "
+    "%X, %X];",
+    node_id, emcy.eec, emcy.er, emcy.msef[0], emcy.msef[1], emcy.msef[2], emcy.msef[3],
+    emcy.msef[4]);
+}
+
 hardware_interface::return_type CanopenSystem::read(
   const rclcpp::Time & /*time*/, const rclcpp::Duration & /*period*/)
 {
@@ -282,21 +300,6 @@ hardware_interface::return_type CanopenSystem::read(
   // nmt state is set via Ros2ControlNmtState::set_state within nmt_state_cb
 
   // rpdo has a queue of messages, we read the latest one
-
-  for (const auto & [node_id, canopen_data] : canopen_data_)
-  {
-    if (canopen_data.emcy_data.error_code != 0)
-    {
-      RCLCPP_ERROR(
-        kLogger,
-        "NodeID: 0x%X; Error code: %X; Error register: %X; Manufacturer error code: [%X, %X, %X, "
-        "%X, %X];",
-        node_id, canopen_data.emcy_data.original_emcy.eec, canopen_data.emcy_data.original_emcy.er,
-        canopen_data.emcy_data.original_emcy.msef[0], canopen_data.emcy_data.original_emcy.msef[1],
-        canopen_data.emcy_data.original_emcy.msef[2], canopen_data.emcy_data.original_emcy.msef[3],
-        canopen_data.emcy_data.original_emcy.msef[4]);
-    }
-  }
 
   return hardware_interface::return_type::OK;
 }
