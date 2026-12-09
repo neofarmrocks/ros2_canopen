@@ -75,6 +75,16 @@ struct MotorNodeData
   double present{0.0};  // booted, alive and a PDO received
   double armed{0.0};    // commands reach the device
   double homing{0.0};   // outcome of the last homing (cia402::HomingResult)
+  double enabled{0.0};  // Operation Enabled
+  double fault{0.0};    // the drive's fault code while faulted (fault_code_*), 0 otherwise
+  double mode{0.0};     // 0x6061, signed
+  // How fault reads the last EMCY: its error code, or two manufacturer bytes.
+  bool fault_from_manufacturer{false};
+  uint8_t fault_offset{0};
+  // Joint interfaces the URDF declares beyond these, served by the motor's
+  // named channels (drive objects, extension); map nodes keep their address.
+  std::map<std::string, double> channel_states;
+  std::map<std::string, double> channel_commands;
 
   // basic control
   MotorTriggerCommand rearm;

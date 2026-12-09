@@ -267,6 +267,13 @@ public:
   /// Outcome of the last homing (cia402::HomingResult), 0 before any.
   uint8_t get_homing_result(uint8_t channel = 0);
 
+  /// The motor of a channel, for its named channels and statusword; null before
+  /// the driver is added to the master or for no such channel.
+  std::shared_ptr<Cia402Motor> motor(uint8_t channel = 0) const
+  {
+    return channel < channels_.size() ? channels_[channel].motor : nullptr;
+  }
+
   /**
    * @brief Service Callback to set profiled position mode
    *
