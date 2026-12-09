@@ -77,6 +77,10 @@ protected:
 
   std::vector<ChannelContext> channels_;
   uint8_t num_channels_;
+
+  /// Also an armed drive switched on, enabled, quick stopping or reacting to a
+  /// fault on any channel, as its last statusword says.
+  bool powered() override;
   std::vector<std::string> channel_names_;
 
   rclcpp::TimerBase::SharedPtr timer_;

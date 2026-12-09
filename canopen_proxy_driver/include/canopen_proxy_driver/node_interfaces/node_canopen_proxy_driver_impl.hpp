@@ -109,6 +109,25 @@ void NodeCanopenProxyDriver<rclcpp_lifecycle::LifecycleNode>::init(bool called_f
 }
 
 template <class NODETYPE>
+void NodeCanopenProxyDriver<NODETYPE>::add_to_master()
+{
+  NodeCanopenBaseDriver<NODETYPE>::add_to_master();
+  // A map of io channels; a sequence is canopen_402_driver's per-axis settings.
+  if (!this->config_["channels"] || !this->config_["channels"].IsMap()) return;
+  io_ = std::make_shared<IoChannels>(this->lely_driver_, this->config_["channels"]);
+  auto io = io_;
+  this->lely_driver_->set_sync_function([io]() { io->step(); });
+}
+
+template <class NODETYPE>
+void NodeCanopenProxyDriver<NODETYPE>::deactivate(bool called_from_base)
+{
+  // Before the base drops the bridge: no step runs on a bridge being reset.
+  if (io_ && this->lely_driver_) this->lely_driver_->unset_sync_function();
+  NodeCanopenBaseDriver<NODETYPE>::deactivate(called_from_base);
+}
+
+template <class NODETYPE>
 void NodeCanopenProxyDriver<NODETYPE>::on_nmt(canopen::NmtState nmt_state)
 {
   if (this->activated_.load())
@@ -216,8 +235,20 @@ void NodeCanopenProxyDriver<NODETYPE>::on_nmt_state_reset(
 }
 
 template <class NODETYPE>
+bool NodeCanopenProxyDriver<NODETYPE>::powered()
+{
+  return io_ && io_->has_outputs() && this->is_armed();
+}
+
+template <class NODETYPE>
 bool NodeCanopenProxyDriver<NODETYPE>::reset_node_nmt_command()
 {
+  if (powered())
+  {
+    RCLCPP_ERROR(
+      this->node_->get_logger(), "NMT reset refused: the node is powered, disable it first.");
+    return false;
+  }
   if (this->activated_.load())
   {
     this->lely_driver_->nmt_command(canopen::NmtCommand::RESET_NODE);
@@ -302,6 +333,13 @@ void NodeCanopenProxyDriver<NODETYPE>::on_sdo_write(
 template <class NODETYPE>
 bool NodeCanopenProxyDriver<NODETYPE>::sdo_write(ros2_canopen::COData & data)
 {
+  if (powered())
+  {
+    RCLCPP_ERROR(
+      this->node_->get_logger(),
+      "SDO write to 0x%X refused: the node is powered, disable it first.", data.index_);
+    return false;
+  }
   if (this->activated_.load())
   {
     RCLCPP_INFO(
