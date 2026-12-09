@@ -42,6 +42,15 @@ constexpr uint16_t kTargetTorque = 0x6071;
 constexpr uint16_t kTargetPosition = 0x607A;
 constexpr uint16_t kTargetVelocity = 0x60FF;
 constexpr uint16_t kInterpolationData = 0x60C1;
+constexpr uint16_t kHomeOffset = 0x607C;
+constexpr uint16_t kHomingMethod = 0x6098;
+constexpr uint16_t kStoreParameters = 0x1010;
+constexpr uint8_t kSaveAll = 3;
+constexpr uint32_t kSaveSignature = 0x65766173;  // "save"
+constexpr int8_t kHomingMode = 6;
+constexpr uint16_t kHomingStart = 1 << 4;
+constexpr std::chrono::milliseconds kSdoTimeout{1000};
+constexpr std::chrono::milliseconds kSaveTimeout{5000};
 
 std::optional<cia402::Cia402Mode> to_mode(uint16_t mode)
 {
@@ -143,6 +152,9 @@ SyncedMotor402::SyncedMotor402(
   std::tie(target_index_, target_sub_) = target_object(mode_);
   switch_gate_ = cia402::ModeSwitchGate(config.mode_switch_wait_cycles);
   torque_guard_ = cia402::TorqueGuard(config.torque_limit_cycles);
+  homing_ = cia402::HomeOnCurrentPosition(
+    config.homing_mode_switch_cycles, config.homing_timeout_cycles, cia402::mode_byte(mode_),
+    config.homing_save_cycles);
 }
 
 bool SyncedMotor402::mapped_from_device(uint16_t base, uint8_t sub) const
@@ -185,12 +197,13 @@ void SyncedMotor402::step()
   const bool operating =
     armed && cia402::decode_statusword(in.statusword) == cia402::Cia402State::OperationEnabled;
 
-  // Not on a moving axis: the mode left first runs without a command (a
-  // velocity drive ramps to 0, a position drive holds), and the switch waits
-  // for standstill. Bench, ACU: switched at 0.02 m/s, the
+  // Not during a homing, which hands the drive back in the mode it started
+  // from, and not on a moving axis: the mode left first runs without a
+  // command (a velocity drive ramps to 0, a position drive holds), and the
+  // switch waits for standstill. Bench, ACU: switched at 0.02 m/s, the
   // drive was pulled back 1.2 mm onto the new controller's first target.
   const auto gate = switch_gate_.step(
-    r.mode >= 0 && r.mode != applied_mode_,
+    r.mode >= 0 && r.mode != applied_mode_ && homing_.idle(),
     operating && std::abs(velocity) > config_.standstill_velocity);
   if (gate == cia402::ModeSwitchGate::Step::SwitchMoving)
   {
@@ -209,6 +222,7 @@ void SyncedMotor402::step()
     std::tie(target_index_, target_sub_) = target_object(mode_);
     applied_mode_ = r.mode;
     command_watch_.reset();
+    if (homing_.idle()) homing_.set_return_mode(cia402::mode_byte(mode_));
   }
   in.armed = armed;
   in.enable = r.enable;
@@ -258,7 +272,31 @@ void SyncedMotor402::step()
   torque_tripped_ = torque_tripped;
   in.external_stop = torque_tripped;
 
-  const cia402::Cia402Output out = axis_.step(in);
+  // Homing on the current position, refused without a method, on a disarmed
+  // device and while a controller commands the axis (a finite target from the
+  // old frame would move it afterwards). The axis holds meanwhile.
+  cia402::HomingInput hin;
+  hin.statusword = in.statusword;
+  hin.mode_display = in.mode_display;
+  hin.request_count = home_requests_.step(
+    r.home_count, config_.homing_method == 0 || !armed || std::isfinite(r.target), !homing_.idle());
+  hin.objects_written = objects_written_;
+  hin.objects_failed = objects_failed_;
+  const auto hout = homing_.step(hin);
+  if (hout.write_objects) submit_home_objects(r.home_offset);
+  if (hout.write_save) submit_save();
+  // A disarmed device gets neither mode 6 nor bit 4, whatever the homing holds.
+  const bool homing = hout.active && armed;
+  // A drive still in mode 6 gets no set-point either: bit 4 would start a homing.
+  in.homing = homing || (driver_->is_present() && in.mode_display == kHomingMode);
+
+  cia402::Cia402Output out = axis_.step(in);
+  if (homing)
+  {
+    out.mode = hout.mode;
+    if (hout.start_bit) out.controlword |= kHomingStart;
+    out.target_reached = false;  // bit 10 is "homing stopped" in mode 6
+  }
 
   driver_->universal_set_value<uint16_t>(index(kControlword), 0, out.controlword);
   driver_->universal_set_value<int8_t>(index(kModesOfOperation), 0, out.mode);
@@ -281,7 +319,11 @@ void SyncedMotor402::step()
     feedback_.mode_display = in.mode_display;
     feedback_.armed = armed;
     feedback_.applied_mode = applied_mode_;
+    feedback_.operating_mode = cia402::mode_byte(mode_);
     feedback_.out = out;
+    feedback_.homing_result =
+      static_cast<uint8_t>(home_requests_.refused() ? cia402::HomingResult::Refused : hout.result);
+    feedback_.homing_done = home_requests_.done_count(hout.done_count);
     ++feedback_.steps;
   }
   stepped_.notify_all();
@@ -318,6 +360,10 @@ bool SyncedMotor402::enterModeAndWait(uint16_t mode)
 uint16_t SyncedMotor402::getMode()
 {
   std::scoped_lock lock(mutex_);
+  // A homing borrows mode 6 and hands the drive back: the caller keeps
+  // commanding the operating mode, so a target held across the homing reaches
+  // the stale-target rule instead of being dropped and replayed after it.
+  if (feedback_.mode_display == kHomingMode) return static_cast<uint16_t>(feedback_.operating_mode);
   return static_cast<uint16_t>(feedback_.mode_display);
 }
 
@@ -361,13 +407,104 @@ bool SyncedMotor402::handleDisable()
   return true;
 }
 
-bool SyncedMotor402::wait(const std::function<bool(const Feedback &)> & done)
+bool SyncedMotor402::wait(
+  const std::function<bool(const Feedback &)> & done,
+  std::optional<std::chrono::milliseconds> timeout)
 {
   std::unique_lock lock(mutex_);
   // Two steps at least: the first may have sampled the drive before the request.
   const uint64_t first = feedback_.steps + 2;
   return stepped_.wait_for(
-    lock, config_.wait_timeout, [&] { return feedback_.steps >= first && done(feedback_); });
+    lock, timeout.value_or(config_.wait_timeout),
+    [&] { return feedback_.steps >= first && done(feedback_); });
+}
+
+bool SyncedMotor402::handleHome(double offset)
+{
+  if (config_.homing_method == 0) return false;
+  uint32_t request = 0;
+  {
+    std::scoped_lock lock(mutex_);
+    request_.home_offset = saturate<int32_t>(offset);
+    request = ++request_.home_count;
+  }
+  // Requests are answered one for one, refused ones included.
+  const bool answered = wait(
+    [request](const Feedback & f) { return f.homing_done >= request; },
+    config_.homing_wait_timeout);
+  std::scoped_lock lock(mutex_);
+  return answered &&
+         feedback_.homing_result == static_cast<uint8_t>(cia402::HomingResult::Attained);
+}
+
+uint8_t SyncedMotor402::homingResult() const
+{
+  std::scoped_lock lock(mutex_);
+  return feedback_.homing_result;
+}
+
+void SyncedMotor402::submit_home_objects(int32_t offset)
+{
+  objects_written_ = false;
+  objects_failed_ = false;
+  const uint32_t generation = ++sdo_generation_;
+  const auto failed = [this, generation](std::error_code)
+  {
+    if (generation == sdo_generation_) objects_failed_ = true;
+  };
+  const auto method_done =
+    [this, generation, failed](uint8_t, uint16_t, uint8_t, std::error_code ec)
+  {
+    if (ec)
+      failed(ec);
+    else if (generation == sdo_generation_)
+      objects_written_ = true;
+  };
+  const auto offset_done =
+    [this, generation, failed, method_done](uint8_t, uint16_t, uint8_t, std::error_code ec)
+  {
+    if (ec) return failed(ec);
+    if (generation != sdo_generation_) return;
+    std::error_code e;
+    driver_->SubmitWrite(
+      index(kHomingMethod), 0, config_.homing_method, method_done, kSdoTimeout, e);
+    if (e) failed(e);
+  };
+  std::error_code ec;
+  try
+  {
+    driver_->SubmitWrite(index(kHomeOffset), 0, offset, offset_done, kSdoTimeout, ec);
+  }
+  catch (const std::exception &)
+  {
+    ec = std::make_error_code(std::errc::not_enough_memory);
+  }
+  if (ec) failed(ec);
+}
+
+void SyncedMotor402::submit_save()
+{
+  objects_written_ = false;
+  objects_failed_ = false;
+  const uint32_t generation = ++sdo_generation_;
+  const auto done = [this, generation](uint8_t, uint16_t, uint8_t, std::error_code ec)
+  {
+    if (generation != sdo_generation_) return;
+    if (ec)
+      objects_failed_ = true;
+    else
+      objects_written_ = true;
+  };
+  std::error_code ec;
+  try
+  {
+    driver_->SubmitWrite(kStoreParameters, kSaveAll, kSaveSignature, done, kSaveTimeout, ec);
+  }
+  catch (const std::exception &)
+  {
+    ec = std::make_error_code(std::errc::not_enough_memory);
+  }
+  if (ec) objects_failed_ = true;
 }
 
 double SyncedMotor402::get_position() const
