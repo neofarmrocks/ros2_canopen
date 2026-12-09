@@ -2,14 +2,13 @@
 # One ref per line. upstream-pr/N is fetched from ros-industrial/ros2_canopen pull/N/head.
 # Remove a line once upstream merged it (or merged an equivalent change).
 
-# Our PRs, stacked (neofarmrocks/ros2_canopen #1-#7, upstream candidates)
+# Our upstream candidates, stacked in this order
 nfar/bus-robustness
 nfar/control-loop-safety
 nfar/synced-cia402
 nfar/homing
 nfar/sto-torque-modes
 nfar/io-channels
-nfar/coupled-pair
 
 # Other people's upstream PRs we need before upstream merges them
 upstream-pr/459  # LelyDriverBridge: initialise boot/sync flags, boot wait with a predicate
