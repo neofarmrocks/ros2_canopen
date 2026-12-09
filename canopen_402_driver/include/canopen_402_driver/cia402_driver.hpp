@@ -105,6 +105,10 @@ public:
   {
     return node_canopen_402_driver_->set_operation_mode(mode, channel);
   }
+  bool request_mode(uint16_t mode, uint8_t channel = 0)
+  {
+    return node_canopen_402_driver_->request_mode(mode, channel);
+  }
 };
 }  // namespace ros2_canopen
 
