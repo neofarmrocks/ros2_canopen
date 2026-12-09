@@ -256,9 +256,27 @@ bool Motor402::readState()
   return true;
 }
 void Motor402::handleRead() { readState(); }
+void Motor402::setArmed(bool armed)
+{
+  if (armed_.exchange(armed) == armed || armed) return;
+  {
+    std::scoped_lock lock(cw_mutex_);
+    control_word_ = 0;
+    target_state_ = State402::Switch_On_Disabled;
+  }
+  std::scoped_lock lock(mode_mutex_);
+  if (selected_mode_) selected_mode_->start();  // drops the held target
+}
+
 void Motor402::handleWrite()
 {
   std::scoped_lock lock(cw_mutex_);
+  if (!armed_)
+  {
+    this->driver->universal_set_value<uint16_t>(
+      get_channel_index(control_word_entry_index), 0x0, 0);
+    return;
+  }
   control_word_ |= (1 << Command402::CW_Halt);
   if (state_handler_.getState() == State402::Operation_Enable)
   {
