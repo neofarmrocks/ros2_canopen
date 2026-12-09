@@ -15,45 +15,49 @@
 #include "canopen_master_driver/node_interfaces/node_canopen_basic_master.hpp"
 #include "gtest/gtest.h"
 
-class RclCppFixture
+// A global test environment, not a static object: its TearDown runs inside
+// RUN_ALL_TESTS, so rclcpp shuts down before process exit, where rmw_zenoh
+// panics because its Tokio runtime is already gone.
+class RclCppEnvironment : public ::testing::Environment
 {
 public:
-  RclCppFixture()
+  void SetUp() override
   {
     rclcpp::init(0, nullptr);
     node = new rclcpp::Node("Node");
     interface = new ros2_canopen::node_interfaces::NodeCanopenBasicMaster<rclcpp::Node>(node);
   }
-  virtual ~RclCppFixture()
+  void TearDown() override
   {
-    rclcpp::shutdown();
     delete (interface);
     delete (node);
+    rclcpp::shutdown();
   }
 
-  rclcpp::Node * node;
-  ros2_canopen::node_interfaces::NodeCanopenBasicMaster<rclcpp::Node> * interface;
+  rclcpp::Node * node = nullptr;
+  ros2_canopen::node_interfaces::NodeCanopenBasicMaster<rclcpp::Node> * interface = nullptr;
 };
-RclCppFixture g_rclcppfixture;
+RclCppEnvironment & g_rclcpp_env =
+  *static_cast<RclCppEnvironment *>(::testing::AddGlobalTestEnvironment(new RclCppEnvironment));
 
 TEST(NodeCanopenBasicMaster, test_bad_sequence_configure)
 {
   auto iface = static_cast<ros2_canopen::node_interfaces::NodeCanopenMasterInterface *>(
-    g_rclcppfixture.interface);
+    g_rclcpp_env.interface);
   EXPECT_ANY_THROW(iface->configure());
 }
 
 TEST(NodeCanopenBasicMaster, test_bad_sequence_activate)
 {
   auto iface = static_cast<ros2_canopen::node_interfaces::NodeCanopenMasterInterface *>(
-    g_rclcppfixture.interface);
+    g_rclcpp_env.interface);
   EXPECT_ANY_THROW(iface->activate());
 }
 
 TEST(NodeCanopenBasicMaster, test_good_sequence)
 {
   auto iface = static_cast<ros2_canopen::node_interfaces::NodeCanopenMasterInterface *>(
-    g_rclcppfixture.interface);
+    g_rclcpp_env.interface);
   try
   {
     iface->init();

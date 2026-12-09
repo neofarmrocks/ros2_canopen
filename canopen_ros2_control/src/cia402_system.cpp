@@ -84,7 +84,9 @@ hardware_interface::CallbackReturn Cia402System::on_configure(
   const rclcpp_lifecycle::State & previous_state)
 {
   executor_ = std::make_shared<rclcpp::executors::MultiThreadedExecutor>();
-  device_container_ = std::make_shared<ros2_canopen::DeviceContainer>(executor_);
+  // One container per hardware component (see CanopenSystem::on_configure).
+  device_container_ = std::make_shared<ros2_canopen::DeviceContainer>(
+    executor_, info_.name + "_device_container");
   executor_->add_node(device_container_);
 
   // threads
