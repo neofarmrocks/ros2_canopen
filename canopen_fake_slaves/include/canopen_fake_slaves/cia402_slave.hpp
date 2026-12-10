@@ -26,6 +26,7 @@
 #include <atomic>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include "canopen_fake_slaves/base_slave.hpp"
 #include "canopen_fake_slaves/motion_generator.hpp"
@@ -51,6 +52,10 @@ public:
     control_cycle_period = 0.01;
     actual_position = 0.0;
   }
+
+  /// While *stalled is true, profile velocity reads 0 whatever the target, as
+  /// a motor blocked by its load. The flag must outlive the slave.
+  void set_stall_flag(const std::atomic<bool> * stalled) { stalled_ = stalled; }
 
   virtual ~CIA402MockSlave()
   {
@@ -194,6 +199,7 @@ protected:
   double actual_speed;
   double acceleration;
   double control_cycle_period;
+  const std::atomic<bool> * stalled_ = nullptr;
 
   void run_profiled_position_mode()
   {
@@ -393,9 +399,10 @@ protected:
         old_target = target_velocity;
         RCLCPP_INFO(rclcpp::get_logger("cia402_slave"), "New target velocity: %f", target_velocity);
       }
-      (*this)[CiaRegister::ActualVelocity][0] = (int32_t)(target_velocity * 1000);
+      const double velocity = (stalled_ && stalled_->load()) ? 0.0 : target_velocity;
+      (*this)[CiaRegister::ActualVelocity][0] = (int32_t)(velocity * 1000);
       (*this)[CiaRegister::ActualPosition][0] =
-        (int32_t)((actual_position + target_velocity * control_cycle_period_d) * 1000.0);
+        (int32_t)((actual_position + velocity * control_cycle_period_d) * 1000.0);
       std::this_thread::sleep_for(
         std::chrono::milliseconds(((int32_t)(control_cycle_period_d * 1000.0))));
     }
@@ -874,6 +881,30 @@ public:
   explicit CIA402Slave(const std::string & node_name, bool intra_process_comms = false)
   : BaseSlave(node_name, intra_process_comms)
   {
+    // stalled (settable at run time): profile velocity reads 0 whatever the target.
+    stalled_.store(this->declare_parameter("stalled", false));
+    stalled_callback_ = this->add_on_set_parameters_callback(
+      [this](const std::vector<rclcpp::Parameter> & parameters)
+      {
+        rcl_interfaces::msg::SetParametersResult result;
+        result.successful = true;
+        for (const auto & parameter : parameters)
+        {
+          if (parameter.get_name() != "stalled")
+          {
+            continue;
+          }
+          if (parameter.get_type() != rclcpp::ParameterType::PARAMETER_BOOL)
+          {
+            result.successful = false;
+            result.reason = "stalled must be a bool";
+            return result;
+          }
+          stalled_.store(parameter.as_bool());
+          RCLCPP_INFO(this->get_logger(), "stalled %s", parameter.as_bool() ? "true" : "false");
+        }
+        return result;
+      });
   }
 
   void run() override
@@ -905,6 +936,7 @@ public:
       });
 
     DelayedBootSlave slave(timer, chan, slave_config_.c_str(), "", node_id_);
+    slave.set_stall_flag(&stalled_);
     slave.DelayedReset();
 
     RCLCPP_INFO(this->get_logger(), "Created cia402 slave for node_id %i.", node_id_);
@@ -914,6 +946,10 @@ public:
     RCLCPP_INFO(this->get_logger(), "Stopped CANopen Event Loop.");
     rclcpp::shutdown();
   }
+
+private:
+  std::atomic<bool> stalled_{false};
+  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr stalled_callback_;
 };
 }  // namespace ros2_canopen
 #endif
