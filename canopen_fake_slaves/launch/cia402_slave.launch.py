@@ -54,6 +54,13 @@ def generate_launch_description():
         description="CAN interface to be used by mock slave.",
     )
 
+    executable_arg = DeclareLaunchArgument(
+        "executable",
+        default_value=TextSubstitution(text="cia402_slave_node"),
+        description="Slave executable: cia402_slave_node, home_in_place_slave_node or "
+        "cia401_loopback_slave_node (on config/cia401_slave.eds).",
+    )
+
     node_name_arg = DeclareLaunchArgument(
         "node_name",
         default_value=TextSubstitution(text="basic_slave_node"),
@@ -65,7 +72,7 @@ def generate_launch_description():
         namespace="",
         package="canopen_fake_slaves",
         output="screen",
-        executable="cia402_slave_node",
+        executable=LaunchConfiguration("executable"),
         parameters=[
             {
                 "slave_config": LaunchConfiguration("slave_config"),
@@ -103,6 +110,7 @@ def generate_launch_description():
     ld.add_action(slave_config_arg)
     ld.add_action(can_interface_name_arg)
     ld.add_action(node_name_arg)
+    ld.add_action(executable_arg)
     ld.add_action(slave_inactive_state_handler)
     ld.add_action(slave_node)
     ld.add_action(slave_configure)

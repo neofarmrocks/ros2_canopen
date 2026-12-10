@@ -1,0 +1,54 @@
+# Neofarm fork only (nfar/recipe: never proposed upstream). The canopen_tests
+# launch tests need a vcan interface, which upstream's industrial_ci jobs do not
+# have: this job loads the module on the runner and runs the Cia402System launch
+# tests in a ROS container with CAP_NET_ADMIN. It gates nfar/integration.
+name: nfar launch tests
+
+on:
+  push:
+    branches: [nfar/integration]
+  pull_request:
+    branches: [nfar/integration]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  launch-tests:
+    # Not ubuntu-latest: its 26.04 Azure kernel has no linux-modules-extra
+    # package, so no vcan module.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Load the vcan module
+        run: |
+          sudo modprobe vcan 2>/dev/null || {
+            sudo apt-get update -q
+            sudo apt-get install -qy "linux-modules-extra-$(uname -r)"
+            sudo modprobe vcan
+          }
+
+      - name: Build and run the launch tests
+        run: |
+          docker run --rm --cap-add NET_ADMIN -v "${GITHUB_WORKSPACE}:/src:ro" -w /ws \
+            ros:kilted-ros-base bash -c '
+              set -eo pipefail
+              source /opt/ros/kilted/setup.bash
+              apt-get update -q
+              apt-get install -qy iproute2
+              rosdep update -q
+              rosdep install -qy --from-paths /src --ignore-src \
+                --skip-keys "lely_core_libraries canopen_utils"
+              apt-get install -qy ros-kilted-lely-core-libraries
+              # lely from apt; canopen_utils and the metapackage are not tested here.
+              colcon build --base-paths /src \
+                --packages-ignore lely_core_libraries canopen_utils canopen \
+                --packages-up-to canopen_tests \
+                --cmake-args -DBUILD_TESTING=ON -DCANOPEN_ENABLED=ON
+              source install/setup.bash
+              colcon test --base-paths /src --packages-select canopen_tests \
+                --ctest-args -R test_cia402_system
+              colcon test-result --verbose'
