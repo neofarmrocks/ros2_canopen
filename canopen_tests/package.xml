@@ -39,6 +39,7 @@
   <test_depend>sensor_msgs</test_depend>
   <test_depend>std_msgs</test_depend>
   <test_depend>std_srvs</test_depend>
+  <test_depend>velocity_controllers</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>
