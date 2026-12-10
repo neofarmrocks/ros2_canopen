@@ -86,6 +86,32 @@ void LelyDriverBridge::OnState(canopen::NmtState state) noexcept
   if (st == canopen::NmtState::BOOTUP)
   {
     st = canopen::NmtState::START;
+    // A boot-up message: the device lost whatever configuration it held.
+    std::scoped_lock<std::mutex> lck(link_mtx_);
+    demoted_ = false;
+    pdos_stale_ = false;
+    link_.on_reboot();
+  }
+  else if (state == canopen::NmtState::PREOP || state == canopen::NmtState::STOP)
+  {
+    // Only once present: a device is Pre-operational while the master boots it.
+    std::scoped_lock<std::mutex> lck(link_mtx_);
+    if (link_.present())
+    {
+      demoted_ = true;
+      link_.on_heartbeat(true);
+      recover_communication("left Operational");
+    }
+  }
+  else if (state == canopen::NmtState::START)
+  {
+    // Started again by another tool, without a boot-up: it kept its setup.
+    std::scoped_lock<std::mutex> lck(link_mtx_);
+    if (demoted_)
+    {
+      demoted_ = false;
+      restore_presence();
+    }
   }
 
   if (!nmt_state_is_set.load())
@@ -103,9 +129,28 @@ void LelyDriverBridge::OnState(canopen::NmtState state) noexcept
 void LelyDriverBridge::OnBoot(canopen::NmtState st, char es, const ::std::string & what) noexcept
 {
   FiberDriver::OnBoot(st, es, what);
-  if (es == 0)
+  // 'L': the device entered Operational on its own before the master started it;
+  // with reset_communication the configuration was still applied.
+  const bool ok = es == 0 || es == 'L';
+  if (ok)
   {
     booted.store(true);
+  }
+  bool retry = false;
+  {
+    std::scoped_lock<std::mutex> lck(link_mtx_);
+    if (ok)
+    {
+      demoted_ = false;
+      pdos_stale_ = false;
+      last_pdo_ = std::chrono::steady_clock::now();
+    }
+    link_.on_boot(ok);
+    retry = !ok && link_.retry_boot();
+  }
+  if (retry && boot_retry_enabled_.load())
+  {
+    reset_after_failed_boot();
   }
   std::unique_lock<std::mutex> lck(boot_mtex);
   this->boot_state = st;
@@ -126,8 +171,121 @@ void LelyDriverBridge::OnBoot(canopen::NmtState st, char es, const ::std::string
 //     });
 // }
 
+void LelyDriverBridge::OnHeartbeat(bool occurred) noexcept
+{
+  FiberDriver::OnHeartbeat(occurred);
+  std::scoped_lock<std::mutex> lck(link_mtx_);
+  heartbeat_lost_ = occurred;
+  if (occurred)
+  {
+    link_.on_heartbeat(true);
+  }
+  else
+  {
+    restore_presence();
+  }
+}
+
+void LelyDriverBridge::OnCanState(io::CanState new_state, io::CanState old_state) noexcept
+{
+  FiberDriver::OnCanState(new_state, old_state);
+  const bool off = new_state == io::CanState::BUSOFF;
+  if (off == (old_state == io::CanState::BUSOFF)) return;
+  std::scoped_lock<std::mutex> lck(link_mtx_);
+  bus_off_ = off;
+  if (off)
+  {
+    std::cerr << "Node " << (unsigned int)nodeid << ": CAN bus-off, absent and disarmed"
+              << std::endl;
+    link_.on_heartbeat(true);
+  }
+  else
+  {
+    restore_presence();
+  }
+}
+
+void LelyDriverBridge::supervise_pdos() noexcept
+{
+  std::scoped_lock<std::mutex> lck(link_mtx_);
+  if (pdo_timeout_.count() <= 0 || pdos_stale_ || !link_.present()) return;
+  if (std::chrono::steady_clock::now() - last_pdo_ <= pdo_timeout_) return;
+  pdos_stale_ = true;
+  link_.on_heartbeat(true);
+  recover_communication("stopped its PDOs while its heartbeat holds");
+}
+
+void LelyDriverBridge::restore_presence() noexcept
+{
+  if (!heartbeat_lost_ && !bus_off_ && !demoted_ && !pdos_stale_)
+  {
+    link_.on_heartbeat(false);
+  }
+}
+
+void LelyDriverBridge::recover_communication(const char * why) noexcept
+{
+  constexpr int kNmtRecoveries = 3;
+  constexpr std::chrono::minutes kNmtRecoveryRefill{10};
+  std::cerr << "Node " << (unsigned int)nodeid << " " << why << ": absent and disarmed"
+            << std::endl;
+  if (!nmt_recovery_) return;
+  const auto now = std::chrono::steady_clock::now();
+  if (now - last_nmt_recovery_ > kNmtRecoveryRefill) nmt_recoveries_ = 0;
+  last_nmt_recovery_ = now;
+  if (nmt_recoveries_ >= kNmtRecoveries)
+  {
+    std::cerr << "Node " << (unsigned int)nodeid << ": " << kNmtRecoveries
+              << " communication resets did not hold, left lost (reset the node to retry)"
+              << std::endl;
+    return;
+  }
+  ++nmt_recoveries_;
+  try
+  {
+    this->master.Command(canopen::NmtCommand::RESET_COMM, nodeid);
+  }
+  catch (const std::exception & e)
+  {
+    std::cerr << "Node " << (unsigned int)nodeid << ": communication reset failed: " << e.what()
+              << std::endl;
+  }
+}
+
+void LelyDriverBridge::reset_after_failed_boot() noexcept
+{
+  try
+  {
+    SubmitWait(
+      std::chrono::seconds(1),
+      [this](std::error_code ec)
+      {
+        if (ec) return;  // cancelled: the master is shutting down
+        try
+        {
+          this->master.Command(canopen::NmtCommand::RESET_NODE, nodeid);
+        }
+        catch (const std::exception & e)
+        {
+          std::cerr << "Node " << (unsigned int)nodeid << ": reset failed: " << e.what()
+                    << std::endl;
+        }
+      });
+  }
+  catch (const std::exception & e)
+  {
+    std::cerr << "Node " << (unsigned int)nodeid << ": boot retry not scheduled: " << e.what()
+              << std::endl;
+  }
+}
+
 void LelyDriverBridge::OnRpdoWrite(uint16_t idx, uint8_t subidx) noexcept
 {
+  {
+    std::scoped_lock<std::mutex> lck(link_mtx_);
+    last_pdo_ = std::chrono::steady_clock::now();
+    link_.on_pdo();
+  }
   lely::COSub * sub = this->dictionary_->find(idx, subidx);
   if (sub == nullptr)
   {
