@@ -25,6 +25,7 @@
 #include <string>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 namespace ros2_canopen
 {
@@ -51,6 +52,8 @@ constexpr int8_t kHomingMode = 6;
 constexpr uint16_t kHomingStart = 1 << 4;
 constexpr std::chrono::milliseconds kSdoTimeout{1000};
 constexpr std::chrono::milliseconds kSaveTimeout{5000};
+constexpr char kStoChannel[] = "sto";
+constexpr char kTorqueLimitChannel[] = "torque_limit";
 
 std::optional<cia402::Cia402Mode> to_mode(uint16_t mode)
 {
@@ -116,7 +119,9 @@ SyncedMotor402::SyncedMotor402(
   axis_(config.enable_timeout_cycles, config.pp_handshake),
   command_watch_(config.command_timeout_cycles)
 {
-  const auto mode = to_mode(config.initial_mode);
+  const auto & extension = config.extension;
+  const auto mode =
+    extension ? std::optional(cia402::Cia402Mode::Manufacturer) : to_mode(config.initial_mode);
   if (!mode)
   {
     throw std::runtime_error(
@@ -139,19 +144,49 @@ SyncedMotor402::SyncedMotor402(
         "cia402_engine synced: object " + hex(index(object)) + " must be in an RPDO of the device");
     }
   }
-  if (!isModeSupported(config.initial_mode))
+  if (!extension && !isModeSupported(config.initial_mode))
   {
     throw std::runtime_error(
       "cia402_engine synced: the target of mode " + std::to_string(config.initial_mode) +
       " must be in an RPDO of the device");
   }
   mode_ = *mode;
+  if (extension)
+  {
+    const auto fail = [](const std::string & what)
+    { throw std::runtime_error("extension: " + what); };
+    if (extension->mode() >= 0) fail("its mode must be a manufacturer one (0x6060 < 0)");
+    extension_states_ = extension->states();
+    extension_commands_ = extension->commands();
+    if (
+      extension_states_.size() > kExtensionChannels ||
+      extension_commands_.size() > kExtensionChannels)
+    {
+      fail("at most " + std::to_string(kExtensionChannels) + " states and commands");
+    }
+    // A homing returns to the mode it started from, which the drive must know.
+    if (config.homing_method != 0) fail("no homing in a manufacturer mode");
+  }
   axis_ = cia402::Cia402Axis(
     config.enable_timeout_cycles, config.pp_handshake, mode_, max_step_for(mode_, config.max_step),
-    0, config.stop_cycles, config.following_error_stop);
+    extension ? extension->mode() : 0, config.stop_cycles, config.following_error_stop);
   std::tie(target_index_, target_sub_) = target_object(mode_);
+  // A manufacturer mode gets the actual position as its target, if mapped at all.
+  write_target_ = !extension || mapped_to_device(target_index_, target_sub_);
   switch_gate_ = cia402::ModeSwitchGate(config.mode_switch_wait_cycles);
   torque_guard_ = cia402::TorqueGuard(config.torque_limit_cycles);
+  if (config.sto.index != 0 && config.sto.mask == 0)
+  {
+    throw std::runtime_error("sto: needs a mask");
+  }
+  const auto & limit = config.torque_limit_object;
+  if (limit.index != 0 && (limit.rated_torque == 0 || limit.full_scale == 0 || limit.max > 0xFFFF))
+  {
+    throw std::runtime_error(
+      "torque_limit_object: needs a rated_torque (mN·m), a full_scale and a max of 16 bits");
+  }
+  sto_ = cia402::StoMonitor(config.sto);
+  limit_writer_ = cia402::TorqueLimitWriter(limit);
   homing_ = cia402::HomeOnCurrentPosition(
     config.homing_mode_switch_cycles, config.homing_timeout_cycles, cia402::mode_byte(mode_),
     config.homing_save_cycles);
@@ -196,6 +231,10 @@ void SyncedMotor402::step()
                            : 0;
   const bool operating =
     armed && cia402::decode_statusword(in.statusword) == cia402::Cia402State::OperationEnabled;
+  step_drive_objects(driver_->is_present(), r.torque_limit);
+  if (sto_.take_fault_reset(r.enable, armed)) ++sto_fault_resets_;
+  // The resets the STO asked for count as requested ones from here on.
+  const uint32_t fault_resets = r.fault_reset_count + sto_fault_resets_;
 
   // Not during a homing, which hands the drive back in the mode it started
   // from, and not on a moving axis: the mode left first runs without a
@@ -225,9 +264,10 @@ void SyncedMotor402::step()
     if (homing_.idle()) homing_.set_return_mode(cia402::mode_byte(mode_));
   }
   in.armed = armed;
-  in.enable = r.enable;
+  // No climb under STO: the drive could not enable and would time out.
+  in.enable = r.enable && !sto_.active();
   in.quick_stop = r.quick_stop;
-  in.fault_reset_count = r.fault_reset_count;
+  in.fault_reset_count = fault_resets;
   // While the mode left stops, the command is already the next mode's.
   in.has_target = std::isfinite(r.target) && gate != cia402::ModeSwitchGate::Step::Wait;
   // A velocity or a torque is replayed every SYNC: one the control loop stopped
@@ -247,6 +287,7 @@ void SyncedMotor402::step()
     command_stale_ = stale;
     if (stale) in.has_target = false;
   }
+  if (config_.extension) step_extension(in, r);
   const int32_t target = in.has_target ? saturate<int32_t>(r.target) : 0;
   in.target_position = cia402::streamed_position_mode(mode_)
                          ? csp_.target(in.has_target, target, r.write_count)
@@ -260,8 +301,7 @@ void SyncedMotor402::step()
       ? saturate<int16_t>(
           config_.torque_limit > 0 ? std::clamp(r.target, -torque_limit, torque_limit) : r.target)
       : 0;
-  const bool torque_tripped =
-    torque_guard_.step(operating, effort, torque_limit, r.fault_reset_count);
+  const bool torque_tripped = torque_guard_.step(operating, effort, torque_limit, fault_resets);
   if (torque_tripped && !torque_tripped_)
   {
     RCLCPP_ERROR(
@@ -300,11 +340,11 @@ void SyncedMotor402::step()
 
   driver_->universal_set_value<uint16_t>(index(kControlword), 0, out.controlword);
   driver_->universal_set_value<int8_t>(index(kModesOfOperation), 0, out.mode);
-  if (cia402::torque_mode(mode_))
+  if (write_target_ && cia402::torque_mode(mode_))
   {
     driver_->universal_set_value<int16_t>(index(target_index_), target_sub_, out.target_torque);
   }
-  else
+  else if (write_target_)
   {
     driver_->universal_set_value<int32_t>(
       index(target_index_), target_sub_,
@@ -317,13 +357,15 @@ void SyncedMotor402::step()
     feedback_.velocity = velocity;
     feedback_.effort = effort;
     feedback_.mode_display = in.mode_display;
+    feedback_.statusword = in.statusword;
     feedback_.armed = armed;
     feedback_.applied_mode = applied_mode_;
-    feedback_.operating_mode = cia402::mode_byte(mode_);
+    feedback_.operating_mode = operating_mode_byte();
     feedback_.out = out;
     feedback_.homing_result =
       static_cast<uint8_t>(home_requests_.refused() ? cia402::HomingResult::Refused : hout.result);
     feedback_.homing_done = home_requests_.done_count(hout.done_count);
+    feedback_.sto = sto_.active();
     ++feedback_.steps;
   }
   stepped_.notify_all();
@@ -339,6 +381,8 @@ bool SyncedMotor402::setTarget(double val)
 
 bool SyncedMotor402::isModeSupported(uint16_t mode)
 {
+  // A manufacturer mode is the motor's only one.
+  if (config_.extension) return false;
   const auto m = to_mode(mode);
   if (!m) return false;
   const auto [object, sub] = target_object(*m);
@@ -505,6 +549,163 @@ void SyncedMotor402::submit_save()
     ec = std::make_error_code(std::errc::not_enough_memory);
   }
   if (ec) objects_failed_ = true;
+}
+
+void SyncedMotor402::step_drive_objects(bool present, double torque_limit)
+{
+  const auto logger = rclcpp::get_logger("canopen_402_driver");
+  if (sto_.poll(present))
+  {
+    const auto & c = config_.sto;
+    const auto done =
+      [this, logger, c](uint8_t, uint16_t, uint8_t, std::error_code ec, std::vector<uint8_t> bytes)
+    {
+      if (!ec && (bytes.empty() || bytes.size() > 4))
+      {
+        ec = std::make_error_code(std::errc::message_size);
+      }
+      uint32_t raw = 0;
+      for (size_t k = 0; !ec && k < bytes.size(); ++k) raw |= uint32_t{bytes[k]} << (8 * k);
+      switch (sto_.on_read(!ec, raw))
+      {
+        case cia402::StoMonitor::Event::Active:
+          RCLCPP_WARN(logger, "STO active (0x%04X): enable inhibited", raw);
+          break;
+        case cia402::StoMonitor::Event::PathFault:
+          RCLCPP_ERROR(
+            logger, "STO path fault (0x%04X), read as STO active: enable inhibited", raw);
+          break;
+        case cia402::StoMonitor::Event::Released:
+          RCLCPP_INFO(logger, "STO released (0x%04X)", raw);
+          break;
+        case cia402::StoMonitor::Event::ReadFailed:
+          RCLCPP_WARN(
+            logger, "STO read (%s:%u) failed: %s; the last state stays", hex(c.index).c_str(),
+            c.sub_index, ec.message().c_str());
+          break;
+        default:
+          break;
+      }
+    };
+    std::error_code ec;
+    try
+    {
+      driver_->SubmitRead<std::vector<uint8_t>>(c.index, c.sub_index, done, kSdoTimeout, ec);
+    }
+    catch (const std::exception &)
+    {
+      ec = std::make_error_code(std::errc::not_enough_memory);
+    }
+    if (ec) sto_.on_read(false, 0);
+  }
+  if (const auto value = limit_writer_.step(present, torque_limit))
+  {
+    const auto & c = config_.torque_limit_object;
+    const uint32_t generation = limit_writer_.generation();
+    const uint16_t want = *value;
+    const auto done =
+      [this, logger, c, generation, want](uint8_t, uint16_t, uint8_t, std::error_code ec)
+    {
+      limit_writer_.on_written(generation, want);
+      if (ec)
+      {
+        RCLCPP_ERROR(
+          logger, "Torque limit %u not written to %s:%u: %s", want, hex(c.index).c_str(),
+          c.sub_index, ec.message().c_str());
+      }
+    };
+    std::error_code ec;
+    try
+    {
+      driver_->SubmitWrite(c.index, c.sub_index, want, done, kSdoTimeout, ec);
+    }
+    catch (const std::exception &)
+    {
+      ec = std::make_error_code(std::errc::not_enough_memory);
+    }
+    if (ec) done(0, 0, 0, ec);
+  }
+}
+
+void SyncedMotor402::step_extension(cia402::Cia402Input & in, const Request & r)
+{
+  DriveView view;
+  view.present = driver_->is_present();
+  view.armed = in.armed;
+  view.enable = in.enable;
+  view.statusword = in.statusword;
+  view.commands = r.extension_commands;
+  view.command_rises = r.extension_rises;
+  DriveOverride over;
+  config_.extension->step(view, over);
+  if ((over.mode_bits & ~kExtensionModeBits) != 0 && !bits_refused_)
+  {
+    RCLCPP_WARN(
+      rclcpp::get_logger("canopen_402_driver"),
+      "Extension asked for controlword bits 0x%04X outside 0x%04X: dropped", over.mode_bits,
+      kExtensionModeBits);
+    bits_refused_ = true;
+  }
+  in.mode_bits = over.mode_bits & kExtensionModeBits;
+  std::scoped_lock lock(mutex_);
+  feedback_.extension_states = over.states;
+}
+
+uint16_t SyncedMotor402::statusword() const
+{
+  std::scoped_lock lock(mutex_);
+  return feedback_.statusword;
+}
+
+int8_t SyncedMotor402::operating_mode_byte() const
+{
+  return config_.extension ? config_.extension->mode() : cia402::mode_byte(mode_);
+}
+
+std::vector<std::string> SyncedMotor402::stateChannels() const
+{
+  std::vector<std::string> names = extension_states_;
+  if (sto_.configured()) names.emplace_back(kStoChannel);
+  return names;
+}
+
+std::vector<std::string> SyncedMotor402::commandChannels() const
+{
+  std::vector<std::string> names = extension_commands_;
+  if (limit_writer_.configured()) names.emplace_back(kTorqueLimitChannel);
+  return names;
+}
+
+double SyncedMotor402::channelState(const std::string & name) const
+{
+  const auto it = std::find(extension_states_.begin(), extension_states_.end(), name);
+  std::scoped_lock lock(mutex_);
+  if (it != extension_states_.end())
+  {
+    return feedback_.extension_states[static_cast<size_t>(it - extension_states_.begin())];
+  }
+  if (name == kStoChannel && sto_.configured()) return feedback_.sto ? 1.0 : 0.0;
+  return std::numeric_limits<double>::quiet_NaN();
+}
+
+bool SyncedMotor402::setChannelCommand(const std::string & name, double value)
+{
+  const auto it = std::find(extension_commands_.begin(), extension_commands_.end(), name);
+  std::scoped_lock lock(mutex_);
+  if (it != extension_commands_.end())
+  {
+    const auto k = static_cast<size_t>(it - extension_commands_.begin());
+    // Not above 0.5 before (NaN included), above now: one rise.
+    if (value > 0.5 && !(request_.extension_commands[k] > 0.5)) ++request_.extension_rises[k];
+    request_.extension_commands[k] = value;
+    return true;
+  }
+  if (name == kTorqueLimitChannel && limit_writer_.configured())
+  {
+    request_.torque_limit = value;
+    return true;
+  }
+  return false;
 }
 
 double SyncedMotor402::get_position() const
