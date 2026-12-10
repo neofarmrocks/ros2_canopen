@@ -45,6 +45,12 @@ public:
   virtual bool handleEnable() = 0;
   virtual bool handleDisable() = 0;
 
+  /// Home on the current position so that it then reads offset (device units),
+  /// and wait for the outcome. Unsupported by default.
+  virtual bool handleHome(double /*offset*/) { return false; }
+  /// Outcome of the last homing request (cia402::HomingResult), 0 before any.
+  virtual uint8_t homingResult() const { return 0; }
+
   /// Ask for a mode without waiting for it (cia402_engine synced). Unsupported
   /// by default: enterModeAndWait blocks.
   virtual bool requestMode(uint16_t /*mode*/) { return false; }
