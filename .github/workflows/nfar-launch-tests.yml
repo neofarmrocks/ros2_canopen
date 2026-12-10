@@ -39,7 +39,8 @@ jobs:
               source /opt/ros/kilted/setup.bash
               apt-get update -q
               apt-get install -qy iproute2
-              rosdep update -q
+              # Kilted is end of life: rosdep drops its keys without this flag.
+              rosdep update -q --include-eol-distros
               rosdep install -qy --from-paths /src --ignore-src \
                 --skip-keys "lely_core_libraries canopen_utils"
               apt-get install -qy ros-kilted-lely-core-libraries
