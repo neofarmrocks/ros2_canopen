@@ -27,3 +27,7 @@ target_link_libraries(test_driver_component
 # The CiA 402 state machine stepped once per SYNC (cia402_engine: synced).
 ament_add_gtest(test_cia402_axis test_cia402_axis.cpp)
 target_link_libraries(test_cia402_axis lely_motion_controller_bridge)
+
+# Homing on the current position, stepped once per SYNC (cia402_engine: synced).
+ament_add_gtest(test_home_on_current_position test_home_on_current_position.cpp)
+target_link_libraries(test_home_on_current_position lely_motion_controller_bridge)

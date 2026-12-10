@@ -255,9 +255,17 @@ public:
    */
   bool set_operation_mode(uint16_t mode, uint8_t channel = 0);
 
+  /// Home on the current position so that it then reads position (joint
+  /// units), and wait for the outcome. Needs cia402_engine synced and a
+  /// homing_method; false otherwise or on failure.
+  bool home_motor(double position, uint8_t channel = 0);
+
   /// Ask for an operation mode without waiting (cia402_engine synced); the
   /// switch waits for standstill on the CANopen thread. False if unsupported.
   bool request_mode(uint16_t mode, uint8_t channel = 0);
+
+  /// Outcome of the last homing (cia402::HomingResult), 0 before any.
+  uint8_t get_homing_result(uint8_t channel = 0);
 
   /**
    * @brief Service Callback to set profiled position mode
