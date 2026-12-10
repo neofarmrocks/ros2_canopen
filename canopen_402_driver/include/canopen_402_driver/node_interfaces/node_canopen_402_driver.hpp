@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "canopen_402_driver/motor.hpp"
+#include "canopen_402_driver/synced_motor_402.hpp"
 #include "canopen_base_driver/lely_driver_bridge.hpp"
 #include "canopen_interfaces/srv/co_target_double.hpp"
 #include "canopen_proxy_driver/node_interfaces/node_canopen_proxy_driver.hpp"
@@ -47,7 +48,7 @@ class NodeCanopen402Driver : public NodeCanopenProxyDriver<NODETYPE>
 protected:
   struct ChannelContext
   {
-    std::shared_ptr<Motor402> motor;
+    std::shared_ptr<Cia402Motor> motor;
 
     // Resolved (effective) per-channel scale/offset values
     double scale_pos_to_dev{1000.0};
@@ -253,6 +254,10 @@ public:
    * @param [out] response
    */
   bool set_operation_mode(uint16_t mode, uint8_t channel = 0);
+
+  /// Ask for an operation mode without waiting (cia402_engine synced); the
+  /// switch waits for standstill on the CANopen thread. False if unsupported.
+  bool request_mode(uint16_t mode, uint8_t channel = 0);
 
   /**
    * @brief Service Callback to set profiled position mode
