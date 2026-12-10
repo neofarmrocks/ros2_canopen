@@ -471,6 +471,8 @@ protected:
 
   void spin();
   void clean();
+  /// Log one received EMCY (an error, or the reset to no error) once, not per cycle.
+  static void log_emcy(uint8_t node_id, const ros2_canopen::COEmcy & emcy);
 
 private:
   void initDeviceContainer();
