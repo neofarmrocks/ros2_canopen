@@ -57,7 +57,8 @@ def generate_launch_description():
     executable_arg = DeclareLaunchArgument(
         "executable",
         default_value=TextSubstitution(text="cia402_slave_node"),
-        description="Slave executable: cia402_slave_node or home_in_place_slave_node.",
+        description="Slave executable: cia402_slave_node, home_in_place_slave_node or "
+        "cia401_loopback_slave_node (on config/cia401_slave.eds).",
     )
 
     node_name_arg = DeclareLaunchArgument(
