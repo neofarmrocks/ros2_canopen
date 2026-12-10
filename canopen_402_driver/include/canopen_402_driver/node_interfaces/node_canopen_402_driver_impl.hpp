@@ -527,11 +527,51 @@ void NodeCanopen402Driver<NODETYPE>::add_to_master()
   NodeCanopenProxyDriver<NODETYPE>::add_to_master();
   // Create separate Motor402 instance for each channel
   channels_.resize(num_channels_);
+  const auto & config = this->config_;
+  const bool synced =
+    config["cia402_engine"] && config["cia402_engine"].template as<std::string>() == "synced";
+  if (!synced)
+  {
+    for (uint8_t ch = 0; ch < num_channels_; ++ch)
+    {
+      channels_[ch].motor = std::make_shared<Motor402>(
+        this->lely_driver_, switching_state_, homing_timeout_seconds_, ch);
+    }
+    return;
+  }
+
+  // cia402_engine: synced: each channel is stepped at every SYNC on the
+  // CANopen thread, and no command waits in the caller's control loop.
+  SyncedMotorConfig synced_config;
+  const auto read = [&config](const char * key, auto fallback)
+  { return config[key] ? config[key].template as<decltype(fallback)>() : fallback; };
+  synced_config.initial_mode =
+    static_cast<uint16_t>(read("operation_mode", int{MotorBase::Profiled_Position}));
+  synced_config.enable_timeout_cycles = read("enable_timeout_cycles", uint32_t{200});
+  synced_config.stop_cycles = read("stop_cycles", uint32_t{100});
+  synced_config.max_step = read("max_step", int32_t{0});
+  synced_config.pp_handshake = read("pp_handshake", true);
+  synced_config.following_error_stop = read("following_error_stop", true);
+  synced_config.command_timeout_cycles = read("command_timeout_cycles", uint32_t{0});
+  synced_config.mode_switch_wait_cycles = read("mode_switch_wait_cycles", uint32_t{100});
+  synced_config.standstill_velocity = read("standstill_velocity", int32_t{0});
+  synced_config.torque_limit = read("torque_limit", int32_t{0});
+  synced_config.torque_limit_cycles = read("torque_limit_cycles", uint32_t{1});
+  std::vector<std::shared_ptr<SyncedMotor402>> motors;
   for (uint8_t ch = 0; ch < num_channels_; ++ch)
   {
-    channels_[ch].motor =
-      std::make_shared<Motor402>(this->lely_driver_, switching_state_, homing_timeout_seconds_, ch);
+    auto motor = std::make_shared<SyncedMotor402>(this->lely_driver_, synced_config, ch);
+    motors.push_back(motor);
+    channels_[ch].motor = motor;
   }
+  this->lely_driver_->set_sync_function(
+    [motors]()
+    {
+      for (const auto & motor : motors)
+      {
+        motor->step();
+      }
+    });
 }
 
 template <class NODETYPE>
@@ -720,6 +760,16 @@ bool NodeCanopen402Driver<NODETYPE>::halt_motor(uint8_t channel)
 }
 
 template <class NODETYPE>
+bool NodeCanopen402Driver<NODETYPE>::request_mode(uint16_t mode, uint8_t channel)
+{
+  if (!this->activated_.load() || channel >= channels_.size() || !channels_[channel].motor)
+  {
+    return false;
+  }
+  return channels_[channel].motor->requestMode(mode);
+}
+
+template <class NODETYPE>
 bool NodeCanopen402Driver<NODETYPE>::set_operation_mode(uint16_t mode, uint8_t channel)
 {
   if (this->activated_.load())
@@ -737,10 +787,7 @@ bool NodeCanopen402Driver<NODETYPE>::set_operation_mode(uint16_t mode, uint8_t c
     {
       return channels_[channel].motor->enterModeAndWait(mode);
     }
-    else
-    {
-      return false;
-    }
+    return true;  // already there
   }
   return false;
 }
