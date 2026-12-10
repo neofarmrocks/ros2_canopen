@@ -45,8 +45,7 @@ TEST(NodeCanopenBaseDriver, test_good_sequence_advanced)
   // Can't activate as master cannot be set.
   EXPECT_ANY_THROW(iface->activate());
   iface->shutdown();
-  rclcpp::shutdown();
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  exec->cancel();
   if (spinner.joinable())
   {
     spinner.join();
@@ -54,6 +53,7 @@ TEST(NodeCanopenBaseDriver, test_good_sequence_advanced)
   exec->remove_node(node->get_node_base_interface());
   delete interface;
   delete node;
+  rclcpp::shutdown();
 }
 
 TEST(NodeCanopenBasicLifecycleMaster, test_good_sequence_advanced)
@@ -84,8 +84,7 @@ TEST(NodeCanopenBasicLifecycleMaster, test_good_sequence_advanced)
   EXPECT_NO_THROW(iface->configure());
   // Can't activate as master cannot be set.
   EXPECT_ANY_THROW(iface->activate());
-  rclcpp::shutdown();
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  exec->cancel();
   if (spinner.joinable())
   {
     spinner.join();
@@ -93,4 +92,5 @@ TEST(NodeCanopenBasicLifecycleMaster, test_good_sequence_advanced)
   exec->remove_node(node->get_node_base_interface());
   delete interface;
   delete node;
+  rclcpp::shutdown();
 }

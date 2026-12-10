@@ -24,35 +24,41 @@ using namespace rclcpp_components;
 TEST(ComponentLoad, test_load_component_1)
 {
   rclcpp::init(0, nullptr);
-  auto exec = std::make_shared<rclcpp::executors::MultiThreadedExecutor>();
-  auto manager = std::make_shared<rclcpp_components::ComponentManager>(exec);
+  // Nodes go before rclcpp::shutdown(): with rmw_zenoh, a publisher that outlives
+  // the session leaks the session's runtime under LeakSanitizer.
+  {
+    auto exec = std::make_shared<rclcpp::executors::MultiThreadedExecutor>();
+    auto manager = std::make_shared<rclcpp_components::ComponentManager>(exec);
 
-  std::vector<ComponentManager::ComponentResource> resources =
-    manager->get_component_resources("canopen_base_driver");
+    std::vector<ComponentManager::ComponentResource> resources =
+      manager->get_component_resources("canopen_base_driver");
 
-  EXPECT_EQ(2u, resources.size());
+    EXPECT_EQ(2u, resources.size());
 
-  auto factory = manager->create_component_factory(resources[0]);
-  auto instance_wrapper =
-    factory->create_node_instance(rclcpp::NodeOptions().use_global_arguments(false));
-
+    auto factory = manager->create_component_factory(resources[0]);
+    auto instance_wrapper =
+      factory->create_node_instance(rclcpp::NodeOptions().use_global_arguments(false));
+  }
   rclcpp::shutdown();
 }
 
 TEST(ComponentLoad, test_load_component_2)
 {
   rclcpp::init(0, nullptr);
-  auto exec = std::make_shared<rclcpp::executors::MultiThreadedExecutor>();
-  auto manager = std::make_shared<rclcpp_components::ComponentManager>(exec);
+  // Nodes go before rclcpp::shutdown(): with rmw_zenoh, a publisher that outlives
+  // the session leaks the session's runtime under LeakSanitizer.
+  {
+    auto exec = std::make_shared<rclcpp::executors::MultiThreadedExecutor>();
+    auto manager = std::make_shared<rclcpp_components::ComponentManager>(exec);
 
-  std::vector<ComponentManager::ComponentResource> resources =
-    manager->get_component_resources("canopen_base_driver");
+    std::vector<ComponentManager::ComponentResource> resources =
+      manager->get_component_resources("canopen_base_driver");
 
-  EXPECT_EQ(2u, resources.size());
+    EXPECT_EQ(2u, resources.size());
 
-  auto factory = manager->create_component_factory(resources[1]);
-  auto instance_wrapper =
-    factory->create_node_instance(rclcpp::NodeOptions().use_global_arguments(false));
-
+    auto factory = manager->create_component_factory(resources[1]);
+    auto instance_wrapper =
+      factory->create_node_instance(rclcpp::NodeOptions().use_global_arguments(false));
+  }
   rclcpp::shutdown();
 }
