@@ -94,7 +94,9 @@ class TestModeSwitch(unittest.TestCase):
     def test_01_claimed_velocity_runs_profile_velocity(self) -> None:
         """Position is the first mode; the velocity controller's claim selects mode 3."""
         b = self.bus
-        assert b.wait_active(bus.CONTROLLERS, 60), "controllers not active"
+        assert b.wait_active(
+            bus.CONTROLLERS, 60, inactive=("axis_3_forward_controller",)
+        ), "controllers not active"
         held = b.wait_for(lambda: b.flag("axis_3", "present") is True, 30)
         assert held, f"axis_3 never present: {b.state('axis_3')}"
         # rearm and init only: no mode service, the claim already selected it.

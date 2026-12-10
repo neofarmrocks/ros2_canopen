@@ -347,8 +347,14 @@ class SystemProbe:
                 return False
         return True
 
-    def wait_active(self, controllers: list[str], timeout: float) -> bool:
-        """Spin until every named controller is active."""
+    def wait_active(
+        self, controllers: list[str], timeout: float, inactive: tuple[str, ...] = ()
+    ) -> bool:
+        """Spin until every named controller is active and those in inactive configured.
+
+        A controller spawned with --inactive is configured after the others on a busy
+        host: a test switching to it must wait for it too.
+        """
         client = self.node.create_client(ListControllers, "/controller_manager/list_controllers")
         deadline = time.monotonic() + timeout
         try:
@@ -362,7 +368,12 @@ class SystemProbe:
                         for c in (result.controller if result else [])
                         if c.state == "active"
                     }
-                    if set(controllers) <= active:
+                    configured = {
+                        c.name
+                        for c in (result.controller if result else [])
+                        if c.state in ("inactive", "active")
+                    }
+                    if set(controllers) <= active and set(inactive) <= configured:
                         return True
                 self.holds(lambda: True, 0.2)
             return False

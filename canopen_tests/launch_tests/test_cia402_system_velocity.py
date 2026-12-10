@@ -88,7 +88,9 @@ class TestVelocityDevice(unittest.TestCase):
     def test_01_controllers_active(self) -> None:
         """Baseline: controllers active, axis present."""
         b = self.bus
-        assert b.wait_active(bus.CONTROLLERS, 60), "controllers not active"
+        assert b.wait_active(
+            bus.CONTROLLERS, 60, inactive=("axis_3_forward_controller",)
+        ), "controllers not active"
         held = b.wait_for(lambda: b.flag("axis_2", "present") is True, 30)
         assert held, f"axis_2 never present: {b.state('axis_2')}"
 
