@@ -389,7 +389,13 @@ class SystemProbe:
             self.node.destroy_client(client)
 
     def command_position(self, controller: str, value: float) -> None:
-        """Send one command to a forward controller, once it subscribes."""
+        """Send a command to a forward controller, once it subscribes.
+
+        Sent for 0.3 s, not once: under DDS the publisher can see the
+        subscription before the subscription sees the publisher, and a lone
+        message is lost. A forward controller holds its last command, so the
+        repeats change nothing.
+        """
         publisher = self._cmd.get(controller)
         if publisher is None:
             publisher = self.node.create_publisher(
@@ -397,7 +403,11 @@ class SystemProbe:
             )
             self._cmd[controller] = publisher
         self.wait_for(lambda: publisher.get_subscription_count() > 0, 5)
-        publisher.publish(Float64MultiArray(data=[value]))
+        msg = Float64MultiArray(data=[value])
+        deadline = time.monotonic() + 0.3
+        while time.monotonic() < deadline:
+            publisher.publish(msg)
+            rclpy.spin_once(self.node, timeout_sec=0.05)
 
     def trigger(self, joint: str, service: str, timeout: float = 20) -> bool:
         """Call /<joint>_device/<service> (Cia402DeviceController); return success."""
