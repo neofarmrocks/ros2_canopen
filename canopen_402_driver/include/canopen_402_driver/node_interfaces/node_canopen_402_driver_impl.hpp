@@ -24,9 +24,13 @@
 #include "canopen_core/driver_error.hpp"
 #include "pluginlib/class_loader.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <limits>
 #include <map>
 #include <optional>
+#include <stdexcept>
+#include <string>
 
 using namespace ros2_canopen::node_interfaces;
 using namespace std::placeholders;
@@ -646,6 +650,55 @@ void NodeCanopen402Driver<NODETYPE>::add_to_master()
       });
     synced_config.extension_library = loader;
     synced_config.extension = instance;
+  }
+  // A member of a motor group, run by a plugin: group: {plugin, name, member, params}.
+  if (const auto group = config["group"])
+  {
+    if (num_channels_ != 1)
+    {
+      throw std::runtime_error("group: a member device has one channel");
+    }
+    const auto plugin = group["plugin"].template as<std::string>();
+    const auto name = group["name"].template as<std::string>();
+    const auto member = group["member"].template as<std::string>();
+    std::map<std::string, std::string> params;
+    for (const auto & entry : group["params"])
+    {
+      params[entry.first.template as<std::string>()] = entry.second.template as<std::string>();
+    }
+    const auto period_us = this->master_->template Read<uint32_t>(0x1006, 0);
+    const auto logger = this->node_->get_logger();
+    auto handle = find_or_make_group(
+      plugin, name, params,
+      [&]()
+      {
+        auto loader = std::make_shared<pluginlib::ClassLoader<MotorGroup>>(
+          "canopen_402_driver", "ros2_canopen::MotorGroup");
+        auto made = std::make_shared<MotorGroupHandle>();
+        made->group = loader->createSharedInstance(plugin);
+        made->library = loader;
+        made->group->configure(
+          period_us > 0 ? period_us * 1e-6 : 0.01, params,
+          [logger](ExtensionLogLevel level, const std::string & text)
+          {
+            if (level == ExtensionLogLevel::Error)
+              RCLCPP_ERROR(logger, "%s", text.c_str());
+            else if (level == ExtensionLogLevel::Warn)
+              RCLCPP_WARN(logger, "%s", text.c_str());
+            else
+              RCLCPP_INFO(logger, "%s", text.c_str());
+          });
+        return made;
+      });
+    const auto members = handle->group->members();
+    const auto it = std::find(members.begin(), members.end(), member);
+    if (it == members.end())
+    {
+      throw std::runtime_error("group " + name + ": no member " + member);
+    }
+    synced_config.group = handle;
+    synced_config.group_member = static_cast<size_t>(it - members.begin());
+    synced_config.counts_per_unit = std::abs(scale_pos_to_dev_);
   }
   std::vector<std::shared_ptr<SyncedMotor402>> motors;
   for (uint8_t ch = 0; ch < num_channels_; ++ch)
