@@ -16,6 +16,7 @@
 #define NODE_CANOPEN_PROXY_DRIVER
 
 #include "canopen_base_driver/node_interfaces/node_canopen_base_driver.hpp"
+#include "canopen_proxy_driver/io_channels.hpp"
 namespace ros2_canopen
 {
 namespace node_interfaces
@@ -40,6 +41,9 @@ protected:
 
   std::mutex sdo_mtex;
 
+  /// The node's io channels (its `channels` config), null without one.
+  std::shared_ptr<IoChannels> io_;
+
   virtual void on_nmt(canopen::NmtState nmt_state) override;
   virtual void on_rpdo(COData data) override;
   virtual void on_tpdo(const canopen_interfaces::msg::COData::SharedPtr msg);
@@ -61,10 +65,23 @@ protected:
     const canopen_interfaces::srv::COWrite::Request::SharedPtr request,
     canopen_interfaces::srv::COWrite::Response::SharedPtr response);
 
+  /// Whether the node may act on the machine: an armed node with io outputs.
+  /// sdo_write and reset_node_nmt_command refuse then, since either could move
+  /// or cut what the control loop drives.
+  virtual bool powered();
+
 public:
   NodeCanopenProxyDriver(NODETYPE * node);
 
   virtual void init(bool called_from_base) override;
+
+  /// With a `channels` config, the io channels are stepped at every SYNC.
+  virtual void add_to_master() override;
+
+  virtual void deactivate(bool called_from_base) override;
+
+  /// Null without a `channels` config.
+  std::shared_ptr<IoChannels> io_channels() const { return io_; }
 
   virtual bool reset_node_nmt_command();
 
