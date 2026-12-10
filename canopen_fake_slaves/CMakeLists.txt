@@ -60,6 +60,23 @@ target_link_libraries(cia402_slave_node PUBLIC
   rclcpp_lifecycle::rclcpp_lifecycle
 )
 
+add_executable(
+  home_in_place_slave_node
+  "src/home_in_place_slave.cpp"
+)
+target_compile_features(home_in_place_slave_node  PUBLIC c_std_99 cxx_std_17)
+target_include_directories(home_in_place_slave_node  PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
+  ${lely_core_libraries_INCLUDE_DIRS}
+)
+target_link_libraries(home_in_place_slave_node PUBLIC
+  ${lely_core_libraries_LIBRARIES}
+  ${lifecycle_msgs_TARGETS}
+  rclcpp::rclcpp
+  rclcpp_lifecycle::rclcpp_lifecycle
+)
+
 install(TARGETS motion_generator
   DESTINATION lib)
 
@@ -68,6 +85,9 @@ install(TARGETS basic_slave_node
 
 install(TARGETS cia402_slave_node
 DESTINATION lib/${PROJECT_NAME})
+
+install(TARGETS home_in_place_slave_node
+  DESTINATION lib/${PROJECT_NAME})
 
 install(DIRECTORY
   launch/
