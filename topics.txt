@@ -18,3 +18,6 @@ upstream-pr/458  # log the CiA 402 mode mismatch once, not every cycle
 upstream-pr/474  # fault reset: rising edge on every attempt; mode range check before shift
 upstream-pr/475  # initialise Motor402 / CiA 402 mode members
 upstream-pr/469  # <cmath> in cia402_slave
+
+# Fork only, last: never proposed upstream
+nfar/ci  # launch tests on vcan for nfar/integration
