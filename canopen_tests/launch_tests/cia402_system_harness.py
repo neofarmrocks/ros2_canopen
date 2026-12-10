@@ -31,13 +31,16 @@ import tempfile
 import time
 
 from ament_index_python.packages import get_package_share_directory
+from canopen_interfaces.srv import COTargetDouble
 from controller_manager_msgs.srv import ListControllers, SwitchController
 from control_msgs.msg import DynamicJointState
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 import rclpy
+from rclpy.client import Client
 from rclpy.node import Node as RclpyNode
 from rclpy.publisher import Publisher
+import rclpy.task
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Float64MultiArray
 from std_srvs.srv import Trigger
@@ -181,8 +184,12 @@ def bus_description(
 class FakeSlave:
     """A canopen_fake_slaves CiA 402 slave in its own session: unplug kills the group."""
 
-    def __init__(self, node_id: int, can: str) -> None:
-        """Start the slave; it boots about 1 s later."""
+    def __init__(self, node_id: int, can: str, executable: str = "") -> None:
+        """Start the slave; it boots about 1 s later.
+
+        executable: a canopen_fake_slaves slave other than cia402_slave_node,
+        e.g. home_in_place_slave_node.
+        """
         self.name = f"fake_slave_{node_id}_{can}"
         self._proc = subprocess.Popen(
             [
@@ -193,6 +200,7 @@ class FakeSlave:
                 f"node_id:={node_id}",
                 f"node_name:={self.name}",
                 f"can_interface_name:={can}",
+                *([f"executable:={executable}"] if executable else []),
             ],
             start_new_session=True,
             stdout=subprocess.DEVNULL,
@@ -219,6 +227,7 @@ class SystemProbe:
         node.create_subscription(JointState, "/joint_states", self._on_joints, 10)
         self._velocities: dict[str, float] = {}
         self._cmd: dict[str, Publisher] = {}
+        self._home_clients: dict[str, Client] = {}
 
     def _on_dynamic(self, msg: DynamicJointState) -> None:
         for joint, values in zip(msg.joint_names, msg.interface_values, strict=True):
@@ -354,6 +363,23 @@ class SystemProbe:
             return bool(result and result.success)
         finally:
             self.node.destroy_client(client)
+
+    def home_async(self, joint: str, offset: float) -> rclpy.task.Future:
+        """Call /<joint>_device/home (COTargetDouble) without waiting for the answer."""
+        client = self._home_clients.get(joint)
+        if client is None:
+            client = self.node.create_client(COTargetDouble, f"/{joint}_device/home")
+            self._home_clients[joint] = client
+        assert client.wait_for_service(timeout_sec=5), f"no {joint}_device/home"
+        return client.call_async(COTargetDouble.Request(target=offset))
+
+    def home(self, joint: str, offset: float, timeout: float = 20) -> bool:
+        """Home joint on its current position to read offset; return success."""
+        future = self.home_async(joint, offset)
+        rclpy.spin_until_future_complete(self.node, future, timeout_sec=timeout)
+        result = future.result()
+        assert result is not None, f"no answer from {joint}_device/home"
+        return bool(result.success)
 
     def enable(self, joint: str, mode: str = "position_mode") -> bool:
         """Re-arm, init (enable), then the mode."""
