@@ -37,6 +37,7 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 import rclpy
 from rclpy.node import Node as RclpyNode
+from rclpy.publisher import Publisher
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Float64MultiArray
 from std_srvs.srv import Trigger
@@ -45,6 +46,9 @@ import yaml
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config" / "cia402_system_tests"
 FAKE_SLAVE_CONFIG = Path(get_package_share_directory("canopen_fake_slaves")) / "config"
 JOINTS = ("axis_2", "axis_3")
+# Motor402 (polled, the upstream default) or SyncedMotor402 (synced): CMake
+# registers a test once per engine it runs on.
+ENGINE = os.environ.get("CIA402_ENGINE", "polled")
 CONTROLLERS = [
     "joint_state_broadcaster",
     "axis_2_controller",
@@ -71,7 +75,9 @@ def generate_dcf(bus_yml: Path, nodes: dict[str, dict] | None = None) -> Path:
     # The drivers read their EDS from dcf_path: the dictionary goes there.
     shutil.copy(FAKE_SLAVE_CONFIG / "cia402_slave.eds", out)
     config = yaml.safe_load(
-        bus_yml.read_text(encoding="utf-8").replace("@BUS_CONFIG_PATH@", str(out))
+        bus_yml.read_text(encoding="utf-8")
+        .replace("@BUS_CONFIG_PATH@", str(out))
+        .replace("@CIA402_ENGINE@", ENGINE)
     )
     for name, entries in (nodes or {}).items():
         config["nodes"][name].update(entries)
@@ -130,10 +136,15 @@ def bus_description(
     can: str,
     nodes: dict[str, dict] | None = None,
     joint_params: dict[str, dict] | None = None,
+    config: str = "controllers.yaml",
+    extra: tuple[str, ...] = (),
+    inactive: tuple[str, ...] = (),
 ) -> list[Node]:
     """Vcan up, DCF generated, then robot_state_publisher, ros2_control_node, spawners.
 
-    nodes: as generate_dcf; joint_params: as system_urdf.
+    nodes: as generate_dcf; joint_params: as system_urdf; config: the
+    controller_manager file in this package's test config; extra: controllers
+    spawned besides CONTROLLERS; those in inactive are only loaded and configured.
     """
     make_vcan(can)
     dcf = generate_dcf(CONFIG_DIR / "bus.yml", nodes)
@@ -147,7 +158,7 @@ def bus_description(
         Node(
             package="controller_manager",
             executable="ros2_control_node",
-            parameters=[str(CONFIG_DIR / "controllers.yaml")],
+            parameters=[str(CONFIG_DIR / config)],
             remappings=[("~/robot_description", "/robot_description")],
             output="screen",
         ),
@@ -155,9 +166,14 @@ def bus_description(
             Node(
                 package="controller_manager",
                 executable="spawner",
-                arguments=[name, "--controller-manager", "/controller_manager"],
+                arguments=[
+                    name,
+                    "--controller-manager",
+                    "/controller_manager",
+                    *(["--inactive"] if name in inactive else []),
+                ],
             )
-            for name in CONTROLLERS
+            for name in (*CONTROLLERS, *extra)
         ],
     ]
 
@@ -201,10 +217,8 @@ class SystemProbe:
         self._positions: dict[str, float] = {}
         node.create_subscription(DynamicJointState, "/dynamic_joint_states", self._on_dynamic, 10)
         node.create_subscription(JointState, "/joint_states", self._on_joints, 10)
-        self._cmd = {
-            c: node.create_publisher(Float64MultiArray, f"/{c}/commands", 10)
-            for c in ("axis_2_controller", "axis_3_controller")
-        }
+        self._velocities: dict[str, float] = {}
+        self._cmd: dict[str, Publisher] = {}
 
     def _on_dynamic(self, msg: DynamicJointState) -> None:
         for joint, values in zip(msg.joint_names, msg.interface_values, strict=True):
@@ -212,6 +226,8 @@ class SystemProbe:
 
     def _on_joints(self, msg: JointState) -> None:
         self._positions.update(zip(msg.name, msg.position, strict=True))
+        # velocity may be empty (sensor_msgs/JointState allows it).
+        self._velocities.update(zip(msg.name, msg.velocity, strict=False))
 
     def state(self, joint: str) -> dict[str, float]:
         """Every state interface value last seen for joint (for failure messages)."""
@@ -225,6 +241,10 @@ class SystemProbe:
     def position(self, joint: str) -> float | None:
         """Last position seen on /joint_states."""
         return self._positions.get(joint)
+
+    def velocity(self, joint: str) -> float | None:
+        """Last velocity seen on /joint_states."""
+        return self._velocities.get(joint)
 
     def at(self, joint: str, value: float) -> bool:
         """Whether joint reads value (+/- 0.01)."""
@@ -292,7 +312,12 @@ class SystemProbe:
 
     def command_position(self, controller: str, value: float) -> None:
         """Send one command to a forward controller, once it subscribes."""
-        publisher = self._cmd[controller]
+        publisher = self._cmd.get(controller)
+        if publisher is None:
+            publisher = self.node.create_publisher(
+                Float64MultiArray, f"/{controller}/commands", 10
+            )
+            self._cmd[controller] = publisher
         self.wait_for(lambda: publisher.get_subscription_count() > 0, 5)
         publisher.publish(Float64MultiArray(data=[value]))
 
