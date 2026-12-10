@@ -161,6 +161,11 @@ controller_interface::CallbackReturn CanopenProxyController::on_configure(
   {
     response->success = false;
     const auto logger = get_node()->get_logger();
+    if (!interfaces_claimed())
+    {
+      RCLCPP_WARN(logger, "NMT reset refused: the controller is not active");
+      return;
+    }
     if (!command_interfaces_[CommandInterfaces::NMT_RESET].set_value(kCommandValue))
     {
       RCLCPP_WARN(logger, "Failed to set NMT reset command");
@@ -168,6 +173,10 @@ controller_interface::CallbackReturn CanopenProxyController::on_configure(
 
     while (rclcpp::ok())
     {
+      if (!interfaces_claimed())
+      {
+        return;
+      }
       const auto reset_cmd_value =
         command_interfaces_[CommandInterfaces::NMT_RESET].get_optional<double>();
       if (reset_cmd_value && std::isnan(*reset_cmd_value))
@@ -204,6 +213,11 @@ controller_interface::CallbackReturn CanopenProxyController::on_configure(
   {
     response->success = false;
     const auto logger = get_node()->get_logger();
+    if (!interfaces_claimed())
+    {
+      RCLCPP_WARN(logger, "NMT start refused: the controller is not active");
+      return;
+    }
     if (!command_interfaces_[CommandInterfaces::NMT_START].set_value(kCommandValue))
     {
       RCLCPP_WARN(logger, "Failed to send command for NMT start service");
@@ -211,6 +225,10 @@ controller_interface::CallbackReturn CanopenProxyController::on_configure(
 
     while (rclcpp::ok())
     {
+      if (!interfaces_claimed())
+      {
+        return;
+      }
       const auto reset_fbk =
         command_interfaces_[CommandInterfaces::NMT_START_FBK].get_optional<double>();
       if (reset_fbk && !std::isnan(*reset_fbk))
