@@ -118,6 +118,15 @@ public:
    * @return false
    */
   virtual bool load_master();
+
+  /**
+   * @brief Driver add/remove timeout of a device, in ms
+   *
+   * The bus.yml key non_transmit_timeout, 100 when absent. A driver throws when
+   * its master has not added it within it, and on a loaded host 100 ms is not
+   * always enough (the exception ends the process).
+   */
+  int non_transmit_timeout(const std::string & device);
   /**
    * @brief Loads the device manager
    *

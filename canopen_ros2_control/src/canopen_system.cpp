@@ -40,21 +40,19 @@ CanopenSystem::CanopenSystem() {}
 
 void CanopenSystem::clean()
 {
-  executor_->cancel();
-  printf("Joining...");
-  spin_thread_->join();
-  printf("Joined!");
+  // Called by on_shutdown, on_error and the destructor: the second call finds
+  // everything already released.
+  if (executor_) executor_->cancel();
+  if (spin_thread_ && spin_thread_->joinable()) spin_thread_->join();
 
   device_container_.reset();
   executor_.reset();
 
-  if (init_thread_->joinable())
+  if (init_thread_ && init_thread_->joinable())
   {
     init_thread_->join();
   }
   init_thread_.reset();
-
-  executor_.reset();
   spin_thread_.reset();
 }
 
@@ -81,7 +79,11 @@ hardware_interface::CallbackReturn CanopenSystem::on_configure(
   const rclcpp_lifecycle::State & previous_state)
 {
   executor_ = std::make_shared<rclcpp::executors::MultiThreadedExecutor>();
-  device_container_ = std::make_shared<ros2_canopen::DeviceContainer>(executor_);
+  // One container per hardware component: two buses in one controller_manager
+  // would otherwise share <ns>/device_container, and a driver's init_driver call
+  // could reach the other bus's container.
+  device_container_ = std::make_shared<ros2_canopen::DeviceContainer>(
+    executor_, info_.name + "_device_container");
   executor_->add_node(device_container_);
 
   // threads
