@@ -69,6 +69,8 @@ class TestBoot(unittest.TestCase):
         assert b.flag("axis_3", "armed") is False
         assert b.wait_for(lambda: b.position("axis_3") is not None, 5)
         assert b.position("axis_3") == pytest.approx(0.0), b.position("axis_3")
+        # Not switched on yet: an SDO write goes through (test_03: refused once enabled).
+        assert b.sdo_write("axis_2", 0x6081, 0, 1000), "write refused before enable"
 
     def test_02_axis_reaches_a_commanded_position(self) -> None:
         """A position command moves the axis there (fake slave: 1 unit/s)."""
@@ -77,7 +79,14 @@ class TestBoot(unittest.TestCase):
         b.command_position("axis_2_controller", 0.5)
         assert b.wait_for(lambda: b.at("axis_2", 0.5), 10), b.position("axis_2")
 
-    def test_03_unplugging_the_axis_disarms_it(
+    def test_03_sdo_write_refused_while_powered(self) -> None:
+        """An enabled drive refuses SDO writes and NMT resets (test_01: accepted before)."""
+        b = self.bus
+        assert b.flag("axis_2", "enabled") is True, b.state("axis_2")
+        assert not b.sdo_write("axis_2", 0x6081, 0, 1000), "write accepted while enabled"
+        assert not b.driver_trigger("axis_2", "nmt_reset_node"), "reset accepted"
+
+    def test_04_unplugging_the_axis_disarms_it(
         self,
         axis_slave: "bus.FakeSlave",
     ) -> None:
