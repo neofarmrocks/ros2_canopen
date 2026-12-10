@@ -50,6 +50,9 @@ controller_interface::CallbackReturn Cia402DeviceController::on_init()
   handle_init_service_ = createTriggerSrv(
     "~/init", Cia402CommandInterfaces::INIT_CMD, Cia402CommandInterfaces::INIT_FBK);
 
+  handle_rearm_service_ = createTriggerSrv(
+    "~/rearm", Cia402CommandInterfaces::REARM_CMD, Cia402CommandInterfaces::REARM_FBK);
+
   handle_halt_service_ = createTriggerSrv(
     "~/halt", Cia402CommandInterfaces::HALT_CMD, Cia402CommandInterfaces::HALT_FBK);
 
@@ -108,6 +111,8 @@ Cia402DeviceController::command_interface_configuration() const
   command_interfaces_config.names.push_back(joint_name_ + "/" + "cyclic_position_mode_fbk");
   command_interfaces_config.names.push_back(joint_name_ + "/" + "interpolated_position_mode_cmd");
   command_interfaces_config.names.push_back(joint_name_ + "/" + "interpolated_position_mode_fbk");
+  command_interfaces_config.names.push_back(joint_name_ + "/" + "rearm_cmd");
+  command_interfaces_config.names.push_back(joint_name_ + "/" + "rearm_fbk");
   return command_interfaces_config;
 }
 
