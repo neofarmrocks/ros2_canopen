@@ -1,0 +1,41 @@
+---
+# axis_3 claimed either as a velocity (axis_3_controller) or as a position
+# (axis_3_forward_controller): the claim selects its mode.
+controller_manager:
+  ros__parameters:
+    update_rate: 100
+    joint_state_broadcaster:
+      type: joint_state_broadcaster/JointStateBroadcaster
+    axis_2_controller:
+      type: forward_command_controller/ForwardCommandController
+    axis_3_controller:
+      type: forward_command_controller/ForwardCommandController
+    axis_3_forward_controller:
+      type: forward_command_controller/ForwardCommandController
+    axis_2_device:
+      type: canopen_ros2_controllers/Cia402DeviceController
+    axis_3_device:
+      type: canopen_ros2_controllers/Cia402DeviceController
+
+axis_2_controller:
+  ros__parameters:
+    joints: [axis_2]
+    interface_name: position
+
+axis_3_controller:
+  ros__parameters:
+    joints: [axis_3]
+    interface_name: velocity
+
+axis_3_forward_controller:
+  ros__parameters:
+    joints: [axis_3]
+    interface_name: position
+
+axis_2_device:
+  ros__parameters:
+    joint: axis_2
+
+axis_3_device:
+  ros__parameters:
+    joint: axis_3
