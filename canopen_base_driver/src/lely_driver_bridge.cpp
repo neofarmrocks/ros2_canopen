@@ -132,10 +132,6 @@ void LelyDriverBridge::OnBoot(canopen::NmtState st, char es, const ::std::string
   // 'L': the device entered Operational on its own before the master started it;
   // with reset_communication the configuration was still applied.
   const bool ok = es == 0 || es == 'L';
-  if (ok)
-  {
-    booted.store(true);
-  }
   bool retry = false;
   {
     std::scoped_lock<std::mutex> lck(link_mtx_);
@@ -153,9 +149,15 @@ void LelyDriverBridge::OnBoot(canopen::NmtState st, char es, const ::std::string
     reset_after_failed_boot();
   }
   std::unique_lock<std::mutex> lck(boot_mtex);
+  // Under boot_mtex, so wait_for_boot() sees booted and boot_done_ change together.
+  if (ok)
+  {
+    booted.store(true);
+  }
   this->boot_state = st;
   this->boot_status = es;
   this->boot_what = what;
+  this->boot_done_ = true;
   boot_cond.notify_all();
 }
 
@@ -432,8 +434,8 @@ std::future<bool> LelyDriverBridge::async_sdo_write(COData data)
   }
   catch (lely::canopen::SdoError & e)
   {
-    this->sdo_read_data_promise->set_exception(lely::canopen::make_sdo_exception_ptr(
-      this->get_id(), data.index_, data.subindex_, e.code(), "AsyncUpload"));
+    this->sdo_write_data_promise->set_exception(lely::canopen::make_sdo_exception_ptr(
+      this->get_id(), data.index_, data.subindex_, e.code(), "AsyncDownload"));
     this->running = false;
     this->sdo_cond.notify_one();
   }
