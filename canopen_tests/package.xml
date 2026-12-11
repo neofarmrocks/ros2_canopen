@@ -33,6 +33,7 @@
   <test_depend>canopen_ros2_control</test_depend>
   <test_depend>controller_manager_msgs</test_depend>
   <test_depend>control_msgs</test_depend>
+  <test_depend>gpio_controllers</test_depend>
   <test_depend>launch_ros</test_depend>
   <test_depend>launch_testing_ament_cmake</test_depend>
   <test_depend>python3-yaml</test_depend>

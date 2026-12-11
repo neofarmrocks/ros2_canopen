@@ -51,6 +51,10 @@ if(BUILD_TESTING)
         ENV CIA402_ENGINE=synced
         TIMEOUT 180)
     endforeach()
+    # An io station on a ProxyDriver: no CiA 402 engine.
+    add_launch_test(launch_tests/test_cia402_system_io.py
+      TARGET test_cia402_system_io
+      TIMEOUT 180)
   endif()
 endif()
 
