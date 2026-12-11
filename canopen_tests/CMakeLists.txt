@@ -43,9 +43,9 @@ if(BUILD_TESTING)
           TIMEOUT 240)
       endforeach()
     endforeach()
-    # Motor402 neither streams nor caps a CSP target, and holds a velocity on
-    # NaN: these run on the synced engine only.
-    foreach(test csp velocity mode_switch stall homing)
+    # Motor402 neither streams nor caps a CSP target, holds a velocity on NaN
+    # and reads no fault code by SDO: these run on the synced engine only.
+    foreach(test csp velocity mode_switch stall homing fault_code)
       add_launch_test(launch_tests/test_cia402_system_${test}.py
         TARGET test_cia402_system_${test}_synced
         ENV CIA402_ENGINE=synced

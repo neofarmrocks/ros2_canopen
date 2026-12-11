@@ -45,6 +45,7 @@ constexpr uint16_t kTargetVelocity = 0x60FF;
 constexpr uint16_t kInterpolationData = 0x60C1;
 constexpr uint16_t kHomeOffset = 0x607C;
 constexpr uint16_t kHomingMethod = 0x6098;
+constexpr uint16_t kErrorCode = 0x603F;
 constexpr uint16_t kStoreParameters = 0x1010;
 constexpr uint8_t kSaveAll = 3;
 constexpr uint32_t kSaveSignature = 0x65766173;  // "save"
@@ -257,9 +258,12 @@ void SyncedMotor402::step()
   const int16_t effort = mapped_from_device(kTorqueActual)
                            ? driver_->universal_get_value<int16_t>(index(kTorqueActual), 0)
                            : 0;
-  const bool operating =
-    armed && cia402::decode_statusword(in.statusword) == cia402::Cia402State::OperationEnabled;
+  const auto state = cia402::decode_statusword(in.statusword);
+  const bool operating = armed && state == cia402::Cia402State::OperationEnabled;
   step_drive_objects(driver_->is_present(), r.torque_limit);
+  step_fault_code(
+    driver_->is_present() &&
+    (state == cia402::Cia402State::Fault || state == cia402::Cia402State::FaultReactionActive));
   if (sto_.take_fault_reset(r.enable, armed)) ++sto_fault_resets_;
   // The resets the STO asked for count as requested ones from here on.
   uint32_t fault_resets = r.fault_reset_count + sto_fault_resets_;
@@ -763,6 +767,57 @@ uint16_t SyncedMotor402::statusword() const
 {
   std::scoped_lock lock(mutex_);
   return feedback_.statusword;
+}
+
+Cia402Motor::FaultCodes SyncedMotor402::faultCodes() const
+{
+  return {fault_codes_.cia(), fault_codes_.manufacturer()};
+}
+
+void SyncedMotor402::step_fault_code(bool faulted)
+{
+  const auto generation = fault_codes_.step(faulted);
+  if (!generation) return;
+  const auto logger = rclcpp::get_logger("canopen_402_driver");
+  const auto read = [this, logger, g = *generation](uint16_t object, uint8_t sub, bool manufacturer)
+  {
+    const auto done = [this, logger, g, object, sub, manufacturer](
+                        uint8_t, uint16_t, uint8_t, std::error_code ec, std::vector<uint8_t> bytes)
+    {
+      if (!ec && (bytes.empty() || bytes.size() > 4))
+      {
+        ec = std::make_error_code(std::errc::message_size);
+      }
+      uint32_t value = 0;
+      for (size_t k = 0; !ec && k < bytes.size(); ++k) value |= uint32_t{bytes[k]} << (8 * k);
+      fault_codes_.on_read(g, manufacturer, !ec, value);
+      if (ec)
+      {
+        RCLCPP_WARN(
+          logger, "Drive in Fault, its fault code (%s:%u) unread: %s", hex(object).c_str(), sub,
+          ec.message().c_str());
+      }
+      else
+      {
+        RCLCPP_INFO(
+          logger, "Drive in Fault, %s:%u = 0x%04X", hex(object).c_str(), sub,
+          static_cast<unsigned>(value));
+      }
+    };
+    std::error_code ec;
+    try
+    {
+      driver_->SubmitRead<std::vector<uint8_t>>(object, sub, done, kSdoTimeout, ec);
+    }
+    catch (const std::exception &)
+    {
+      ec = std::make_error_code(std::errc::not_enough_memory);
+    }
+    if (ec) done(0, 0, 0, ec, {});
+  };
+  read(index(kErrorCode), 0, false);
+  const auto & c = config_.fault_code_object;
+  if (c.index != 0) read(c.index, c.sub_index, true);
 }
 
 int8_t SyncedMotor402::operating_mode_byte() const

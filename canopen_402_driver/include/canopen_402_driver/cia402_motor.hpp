@@ -61,6 +61,15 @@ public:
   /// The last statusword (0x6041) sampled; 0 when unsupported.
   virtual uint16_t statusword() const { return 0; }
 
+  /// The fault codes read by SDO since the drive entered Fault, 0 while unread:
+  /// 0x603F, and the manufacturer object (fault_code_object). None by default.
+  struct FaultCodes
+  {
+    uint32_t cia{0};
+    uint32_t manufacturer{0};
+  };
+  virtual FaultCodes faultCodes() const { return {}; }
+
   /// Joint interfaces beyond the CiA 402 ones, by name: the drive objects it
   /// serves (sto, torque_limit) and its extension's. None by default.
   virtual std::vector<std::string> stateChannels() const { return {}; }

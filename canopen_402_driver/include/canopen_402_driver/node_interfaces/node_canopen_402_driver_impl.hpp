@@ -617,6 +617,14 @@ void NodeCanopen402Driver<NODETYPE>::add_to_master()
     c.rated_torque = get("rated_torque", uint32_t{0});
     c.fallback = get("fallback", std::numeric_limits<double>::quiet_NaN());
   }
+  // The drive's own fault code, read with 0x603F when it is found in Fault.
+  if (const auto object = config["fault_code_object"])
+  {
+    const auto get = [&object](const char * key)
+    { return object[key] ? object[key].template as<uint16_t>() : uint16_t{0}; };
+    synced_config.fault_code_object.index = get("index");
+    synced_config.fault_code_object.sub_index = static_cast<uint8_t>(get("sub_index"));
+  }
   // A manufacturer mode, run by a plugin: extension: {plugin, params}.
   if (const auto extension = config["extension"])
   {

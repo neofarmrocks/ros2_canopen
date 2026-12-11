@@ -15,6 +15,7 @@
 #ifndef CANOPEN_402_DRIVER__DRIVE_OBJECTS_HPP_
 #define CANOPEN_402_DRIVER__DRIVE_OBJECTS_HPP_
 
+#include <atomic>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -110,6 +111,37 @@ private:
   uint32_t generation_{0};
   bool pending_{false};
   std::optional<uint16_t> written_;
+};
+
+/// A manufacturer object holding the drive's own fault code, read by SDO
+/// besides 0x603F when the drive is found in Fault.
+struct FaultCodeConfig
+{
+  uint16_t index{0};  ///< 0: none, only 0x603F is read
+  uint8_t sub_index{0};
+};
+
+/// The fault codes of a drive in Fault, read by SDO: a drive already in Fault
+/// when the bus started sends no EMCY. Read once per entry into Fault, cleared
+/// when the drive leaves it. Stepped and answered on the CANopen thread, the
+/// codes read from any thread.
+class FaultCodeReader
+{
+public:
+  /// One SYNC. \return the generation to read under, on an entry into Fault
+  std::optional<uint32_t> step(bool faulted);
+  /// The answer of a read; a failed one, or one of an earlier fault, is ignored.
+  void on_read(uint32_t generation, bool manufacturer, bool ok, uint32_t value);
+  /// 0x603F, 0 while unread.
+  uint32_t cia() const { return cia_.load(); }
+  /// The manufacturer object, 0 while unread.
+  uint32_t manufacturer() const { return manufacturer_.load(); }
+
+private:
+  bool faulted_{false};
+  uint32_t generation_{0};
+  std::atomic<uint32_t> cia_{0};
+  std::atomic<uint32_t> manufacturer_{0};
 };
 
 }  // namespace cia402

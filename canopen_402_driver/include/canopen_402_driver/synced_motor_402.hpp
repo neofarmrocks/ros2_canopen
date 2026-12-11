@@ -82,6 +82,8 @@ struct SyncedMotorConfig
   cia402::StoConfig sto;
   /// A limit the drive applies, written by SDO: command channel torque_limit (N·m).
   cia402::TorqueLimitConfig torque_limit_object;
+  /// Read with 0x603F when the drive is found in Fault: faultCodes().manufacturer.
+  cia402::FaultCodeConfig fault_code_object;
   /// What keeps the extension's library loaded; released after the extension.
   std::shared_ptr<void> extension_library;
   /// Runs the drive in its manufacturer mode instead of initial_mode, configured.
@@ -134,6 +136,7 @@ public:
   bool requestMode(uint16_t mode) override;
   uint8_t homingResult() const override;
   uint16_t statusword() const override;
+  FaultCodes faultCodes() const override;
 
   std::vector<std::string> stateChannels() const override;
   std::vector<std::string> commandChannels() const override;
@@ -197,6 +200,8 @@ private:
   void submit_save();
   /// The STO object and the torque limit object, by SDO; CANopen thread.
   void step_drive_objects(bool present, double torque_limit);
+  /// 0x603F and the fault_code_object by SDO on an entry into Fault; CANopen thread.
+  void step_fault_code(bool faulted);
   /// The extension's step, its bits into in.mode_bits; CANopen thread.
   void step_extension(cia402::Cia402Input & in, const Request & r);
   /// The group's step before the axis: its stop, enable hold and target; CANopen thread.
@@ -229,6 +234,7 @@ private:
   cia402::TorqueGuard torque_guard_{1};
   cia402::StoMonitor sto_{cia402::StoConfig{}};
   cia402::TorqueLimitWriter limit_writer_{cia402::TorqueLimitConfig{}};
+  cia402::FaultCodeReader fault_codes_;
   uint32_t sto_fault_resets_{0};                 ///< added to the requested ones
   std::vector<std::string> extension_states_;    ///< its state channels
   std::vector<std::string> extension_commands_;  ///< its command channels
