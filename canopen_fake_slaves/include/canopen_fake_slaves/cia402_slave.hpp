@@ -522,6 +522,10 @@ protected:
   {
     RCLCPP_INFO(rclcpp::get_logger("cia402_slave"), "Operation_Enable");
     state.store(InternalState::Operation_Enable);
+    // A drive runs its mode again when enabled again: the mode's thread, which
+    // ended when the state left Operation Enabled, is started again even
+    // though the mode did not change.
+    old_operation_mode.store(No_Mode);
     set_status_bit(SW_Ready_To_Switch_On);
     set_status_bit(SW_Switched_On);
     set_status_bit(SW_Operation_enabled);
