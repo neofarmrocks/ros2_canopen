@@ -15,7 +15,7 @@
 """The fake slave's stalled parameter in profile velocity: it follows, stalls and resumes.
 
 stalled holds the slave's velocity at 0 whatever the target, as a motor
-blocked by its load, while the device stays armed; released, the held target
+blocked by its load, while the drive stays enabled; released, the held target
 runs again.
 """
 
@@ -110,7 +110,7 @@ class TestStall(unittest.TestCase):
         self.set_stalled(axis_3_slave.name, stalled=True)
         assert b.wait_for(lambda: self.axis_3_at(0.0), 0.1), b.velocity("axis_3")
         assert b.holds(lambda: self.axis_3_at(0.0), 0.5), b.velocity("axis_3")
-        assert b.flag("axis_3", "armed") is True, b.state("axis_3")
+        assert b.flag("axis_3", "enabled") is True, b.state("axis_3")
 
     def test_03_release_resumes(self, axis_3_slave: "bus.FakeSlave") -> None:
         """Released, the held target runs again."""
