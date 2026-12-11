@@ -20,6 +20,7 @@
 
 #include "canopen_402_driver/drive_objects.hpp"
 
+using ros2_canopen::cia402::FaultCodeReader;
 using ros2_canopen::cia402::StoConfig;
 using ros2_canopen::cia402::StoMonitor;
 using ros2_canopen::cia402::TorqueLimitConfig;
@@ -187,4 +188,36 @@ TEST(TorqueLimitWriter, UnconfiguredNeverWrites)
 {
   TorqueLimitWriter w(TorqueLimitConfig{});
   EXPECT_FALSE(w.step(true, 1.0));
+}
+
+TEST(FaultCodeReader, ReadsOncePerEntryIntoFault)
+{
+  FaultCodeReader r;
+  EXPECT_FALSE(r.step(false));
+  const auto g = r.step(true);
+  ASSERT_TRUE(g) << "found in Fault: read";
+  EXPECT_FALSE(r.step(true)) << "still in Fault: no second read";
+  EXPECT_EQ(r.cia(), 0u) << "unread";
+  r.on_read(*g, false, true, 0x1000);
+  r.on_read(*g, true, true, 0x2025);
+  EXPECT_EQ(r.cia(), 0x1000u);
+  EXPECT_EQ(r.manufacturer(), 0x2025u);
+  EXPECT_FALSE(r.step(false));
+  EXPECT_EQ(r.cia(), 0u) << "cleared out of Fault";
+  EXPECT_EQ(r.manufacturer(), 0u);
+  EXPECT_TRUE(r.step(true)) << "a new fault: read again";
+}
+
+TEST(FaultCodeReader, IgnoresAFailedReadAndOneOfAnEarlierFault)
+{
+  FaultCodeReader r;
+  const auto stale = r.step(true);
+  r.step(false);
+  const auto g = r.step(true);
+  r.on_read(*stale, false, true, 0x2310);
+  EXPECT_EQ(r.cia(), 0u) << "answer of the fault before";
+  r.on_read(*g, false, false, 0x2310);
+  EXPECT_EQ(r.cia(), 0u) << "failed read";
+  r.on_read(*g, false, true, 0x8100);
+  EXPECT_EQ(r.cia(), 0x8100u);
 }

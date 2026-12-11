@@ -465,7 +465,14 @@ hardware_interface::return_type Cia402System::read(
       code = static_cast<uint32_t>(emcy.msef[m.fault_offset]) |
              static_cast<uint32_t>(emcy.msef[m.fault_offset + 1]) << 8;
     }
-    // A fault no EMCY named reads 0x1000, the generic error.
+    if (code == 0)
+    {
+      // No EMCY this session (a drive already in Fault at boot sends none): the
+      // code the driver read by SDO, the manufacturer one if asked for and read.
+      const auto read = motor->faultCodes();
+      code = m.fault_from_manufacturer && read.manufacturer != 0 ? read.manufacturer : read.cia;
+    }
+    // A fault nothing named, or not yet, reads 0x1000, the generic error.
     m.fault = faulted ? (code != 0 ? code : 0x1000) : 0.0;
     for (auto & [name, value] : m.channel_states) value = motor->channelState(name);
   }
