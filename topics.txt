@@ -4,14 +4,13 @@
 
 # Our upstream candidates, stacked in this order
 nfar/bus-robustness
+nfar/bridge-u64  # universal_get_value reads UNSIGNED64
 nfar/control-loop-safety
-nfar/synced-cia402
-nfar/homing
-nfar/sto-torque-modes
-nfar/io-channels
-nfar/motor-group
 nfar/test-teardown  # tests destroy their nodes before rclcpp::shutdown() (rmw_zenoh leak)
-nfar/fault-code-by-sdo  # read the fault code by SDO of a drive found in Fault (no EMCY)
+
+# No longer merged: nfar/synced-cia402, nfar/homing, nfar/sto-torque-modes,
+# nfar/io-channels, nfar/motor-group, nfar/fault-code-by-sdo. These drive
+# behaviours are maintained outside the fork from now on.
 
 # Other people's upstream PRs we need before upstream merges them
 upstream-pr/459  # LelyDriverBridge: initialise boot/sync flags, boot wait with a predicate
