@@ -29,7 +29,10 @@
 #include <cmath>
 #include <future>
 #include <limits>
+#include <map>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "canopen_402_driver/cia402_driver.hpp"
 #include "canopen_ros2_control/canopen_system.hpp"
@@ -131,6 +134,14 @@ public:
   /// A released position, velocity or effort interface goes to NaN (no
   /// command): a controller deactivated while its device stays armed leaves
   /// its last value behind otherwise, and a velocity would keep running.
+  /// A joint with claim modes takes one motion interface at a time.
+  CANOPEN_ROS2_CONTROL__VISIBILITY_PUBLIC
+  hardware_interface::return_type prepare_command_mode_switch(
+    const std::vector<std::string> & start_interfaces,
+    const std::vector<std::string> & stop_interfaces) override;
+
+  /// The interface a joint with claim modes starts selects its mode, asked for
+  /// without waiting (cia402_engine synced).
   CANOPEN_ROS2_CONTROL__VISIBILITY_PUBLIC
   hardware_interface::return_type perform_command_mode_switch(
     const std::vector<std::string> & start_interfaces,
@@ -149,6 +160,12 @@ protected:
   }
 
 private:
+  /// Joint parameters position_mode, velocity_mode and effort_mode: the CiA 402
+  /// mode a controller claiming that interface selects. Joint -> interface -> mode.
+  std::map<std::string, std::map<std::string, uint16_t>> claim_modes_;
+  /// The motion interface each joint with claim modes holds, empty for none.
+  std::map<std::string, std::string> claimed_;
+
   void switchModes(
     uint id, uint channel, const std::shared_ptr<ros2_canopen::Cia402Driver> & driver);
 

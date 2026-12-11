@@ -23,3 +23,7 @@ target_link_libraries(test_driver_component
   rclcpp_lifecycle::rclcpp_lifecycle
   sensor_msgs::sensor_msgs_library
 )
+
+# The CiA 402 state machine stepped once per SYNC (cia402_engine: synced).
+ament_add_gtest(test_cia402_axis test_cia402_axis.cpp)
+target_link_libraries(test_cia402_axis lely_motion_controller_bridge)
