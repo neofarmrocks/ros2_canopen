@@ -211,13 +211,18 @@ class FakeSlave:
     """A canopen_fake_slaves CiA 402 slave in its own session: unplug kills the group."""
 
     def __init__(
-        self, node_id: int, can: str, executable: str = "", eds: Path | None = None
+        self,
+        node_id: int,
+        can: str,
+        executable: str = "",
+        eds: Path | None = None,
+        params: dict | None = None,
     ) -> None:
         """Start the slave; it boots about 1 s later.
 
         executable: a canopen_fake_slaves slave other than cia402_slave_node,
         e.g. home_in_place_slave_node; eds: its dictionary, cia402_slave.eds by
-        default.
+        default; params: its launch arguments, e.g. {"fault_code": 0x8100}.
         """
         self.name = f"fake_slave_{node_id}_{can}"
         self._proc = subprocess.Popen(
@@ -231,6 +236,7 @@ class FakeSlave:
                 f"can_interface_name:={can}",
                 *([f"executable:={executable}"] if executable else []),
                 *([f"slave_config:={eds}"] if eds else []),
+                *(f"{k}:={str(v).lower()}" for k, v in (params or {}).items()),
             ],
             start_new_session=True,
             stdout=subprocess.DEVNULL,

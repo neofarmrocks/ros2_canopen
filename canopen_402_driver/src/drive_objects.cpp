@@ -104,5 +104,22 @@ void TorqueLimitWriter::on_written(uint32_t generation, uint16_t value)
   written_ = value;
 }
 
+std::optional<uint32_t> FaultCodeReader::step(bool faulted)
+{
+  if (faulted == faulted_) return std::nullopt;
+  faulted_ = faulted;
+  ++generation_;  // a read still in flight belongs to the last fault
+  cia_ = 0;
+  manufacturer_ = 0;
+  if (!faulted) return std::nullopt;
+  return generation_;
+}
+
+void FaultCodeReader::on_read(uint32_t generation, bool manufacturer, bool ok, uint32_t value)
+{
+  if (!ok || generation != generation_) return;
+  (manufacturer ? manufacturer_ : cia_) = value;
+}
+
 }  // namespace cia402
 }  // namespace ros2_canopen
