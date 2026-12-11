@@ -66,6 +66,15 @@ def generate_launch_description():
         description="Name of the node.",
     )
 
+    # The boot fault of cia402_slave_node: see CIA402Slave.
+    fault_args = [
+        DeclareLaunchArgument(name, default_value=TextSubstitution(text=default))
+        for name, default in (
+            ("fault_code", "0"),
+            ("manufacturer_fault_code", "0"),
+        )
+    ]
+
     slave_node = launch_ros.actions.LifecycleNode(
         name=LaunchConfiguration("node_name"),
         namespace="",
@@ -77,6 +86,7 @@ def generate_launch_description():
                 "slave_config": LaunchConfiguration("slave_config"),
                 "node_id": LaunchConfiguration("node_id"),
                 "can_interface_name": LaunchConfiguration("can_interface_name"),
+                **{a.name: LaunchConfiguration(a.name) for a in fault_args},
             }
         ],
     )
@@ -110,6 +120,8 @@ def generate_launch_description():
     ld.add_action(can_interface_name_arg)
     ld.add_action(node_name_arg)
     ld.add_action(executable_arg)
+    for arg in fault_args:
+        ld.add_action(arg)
     ld.add_action(slave_inactive_state_handler)
     ld.add_action(slave_node)
     ld.add_action(slave_configure)
