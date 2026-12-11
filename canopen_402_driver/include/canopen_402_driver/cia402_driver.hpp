@@ -70,11 +70,6 @@ public:
     node_canopen_402_driver_->register_rpdo_cb(rpdo_cb);
   }
 
-  void register_emcy_cb(std::function<void(COEmcy, uint8_t)> emcy_cb)
-  {
-    node_canopen_402_driver_->register_emcy_cb(emcy_cb);
-  }
-
   double get_effort(uint8_t channel = 0) { return node_canopen_402_driver_->get_effort(channel); }
 
   double get_speed(uint8_t channel = 0) { return node_canopen_402_driver_->get_speed(channel); }
@@ -95,9 +90,6 @@ public:
   bool is_armed() { return node_canopen_402_driver_->is_armed(); }
   /// Arm the device again after a loss; no effect while it is absent.
   void rearm() { node_canopen_402_driver_->rearm(); }
-
-  /// The drive's io channels (inputs it maps besides CiA 402); null if none.
-  std::shared_ptr<IoChannels> io_channels() { return node_canopen_402_driver_->io_channels(); }
   bool init_motor(uint8_t channel = 0) { return node_canopen_402_driver_->init_motor(channel); }
 
   bool recover_motor(uint8_t channel = 0)
@@ -112,26 +104,6 @@ public:
   bool set_operation_mode(uint16_t mode, uint8_t channel = 0)
   {
     return node_canopen_402_driver_->set_operation_mode(mode, channel);
-  }
-
-  bool home_motor(double position, uint8_t channel = 0)
-  {
-    return node_canopen_402_driver_->home_motor(position, channel);
-  }
-
-  bool request_mode(uint16_t mode, uint8_t channel = 0)
-  {
-    return node_canopen_402_driver_->request_mode(mode, channel);
-  }
-
-  uint8_t get_homing_result(uint8_t channel = 0)
-  {
-    return node_canopen_402_driver_->get_homing_result(channel);
-  }
-
-  std::shared_ptr<Cia402Motor> motor(uint8_t channel = 0) const
-  {
-    return node_canopen_402_driver_->motor(channel);
   }
 };
 }  // namespace ros2_canopen

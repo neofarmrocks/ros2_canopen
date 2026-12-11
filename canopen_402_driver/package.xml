@@ -17,7 +17,6 @@
   <depend>canopen_core</depend>
   <depend>canopen_interfaces</depend>
   <depend>canopen_proxy_driver</depend>
-  <depend>pluginlib</depend>
   <depend>rclcpp</depend>
   <depend>rclcpp_components</depend>
   <depend>rclcpp_lifecycle</depend>

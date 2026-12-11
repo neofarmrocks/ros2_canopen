@@ -13,9 +13,6 @@ defaults:
   driver: "ros2_canopen::Cia402Driver"
   package: "canopen_402_driver"
   period: 10
-  cia402_engine: "@CIA402_ENGINE@"
-  # canopen_fake_slaves moves on a target change and never acknowledges.
-  pp_handshake: false
   # Link supervision: a device sending no PDO for 0.5 s while its heartbeat
   # holds is lost, and one that left Operational gets its communication reset.
   pdo_timeout_ms: 500
@@ -23,8 +20,6 @@ defaults:
   boot: true
   mandatory: false
   require_rearm: true
-  # synced: a velocity or torque not renewed for 0.2 s is dropped.
-  command_timeout_cycles: 20
   heartbeat_producer: 100
   heartbeat_consumer: true
   rpdo:

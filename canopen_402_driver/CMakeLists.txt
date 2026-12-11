@@ -12,7 +12,6 @@ find_package(canopen_base_driver REQUIRED)
 find_package(canopen_core REQUIRED)
 find_package(canopen_interfaces REQUIRED)
 find_package(canopen_proxy_driver REQUIRED)
-find_package(pluginlib REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_components REQUIRED)
 find_package(rclcpp_lifecycle REQUIRED)
@@ -23,11 +22,6 @@ add_library(lely_motion_controller_bridge
   src/command.cpp
   src/state.cpp
   src/default_homing_mode.cpp
-  src/cia402_axis.cpp
-  src/synced_motor_402.cpp
-  src/home_on_current_position.cpp
-  src/drive_objects.cpp
-  src/motor_group.cpp
 )
 target_compile_features(lely_motion_controller_bridge PUBLIC c_std_99 cxx_std_17)  # Require C99 and C++17
 target_compile_options(lely_motion_controller_bridge PUBLIC -Wl,--no-undefined)
@@ -54,7 +48,6 @@ target_link_libraries(node_canopen_cia402_driver PUBLIC
   ${sensor_msgs_TARGETS}
   canopen_proxy_driver::node_canopen_proxy_driver
   lely_motion_controller_bridge
-  pluginlib::pluginlib
 )
 
 add_library(lifecycle_cia402_driver
@@ -138,7 +131,6 @@ ament_export_dependencies(
   canopen_core
   canopen_interfaces
   canopen_proxy_driver
-  pluginlib
   rclcpp
   rclcpp_components
   rclcpp_lifecycle

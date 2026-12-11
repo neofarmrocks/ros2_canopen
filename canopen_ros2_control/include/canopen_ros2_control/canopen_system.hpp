@@ -26,7 +26,6 @@
 
 #include <functional>
 #include <limits>
-#include <map>
 #include <queue>
 #include <string>
 #include <unordered_map>
@@ -416,19 +415,6 @@ struct CanopenNodeData
   }
 };
 
-/// A <gpio> with a node_id: a node's io channels (canopen_proxy_driver
-/// IoChannels), with present and armed states and a rearm command (rising edge).
-struct GpioData
-{
-  uint8_t node_id{0};
-  double present{0.0};
-  double armed{0.0};
-  double rearm{0.0};
-  double last_rearm{0.0};
-  std::map<std::string, double> inputs;   ///< state interface -> channel value
-  std::map<std::string, double> outputs;  ///< command interface -> channel command
-};
-
 class CanopenSystem : public hardware_interface::SystemInterface
 {
 public:
@@ -484,15 +470,8 @@ protected:
 
   void spin();
   void clean();
-
-  /// <gpio> entries with a node_id, by gpio name.
-  std::map<std::string, GpioData> gpio_data_;
-  /// Every gpio channel is one of its node's io channels; false (logged) otherwise.
-  bool check_gpios();
   /// Log one received EMCY (an error, or the reset to no error) once, not per cycle.
   static void log_emcy(uint8_t node_id, const ros2_canopen::COEmcy & emcy);
-  void read_gpios();
-  void write_gpios();
 
 private:
   virtual void initDeviceContainer();

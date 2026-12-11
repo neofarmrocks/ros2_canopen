@@ -24,20 +24,6 @@ target_link_libraries(test_driver_component
   sensor_msgs::sensor_msgs_library
 )
 
-# The CiA 402 state machine stepped once per SYNC (cia402_engine: synced).
-ament_add_gtest(test_cia402_axis test_cia402_axis.cpp)
-target_link_libraries(test_cia402_axis lely_motion_controller_bridge)
-
-# Homing on the current position, stepped once per SYNC (cia402_engine: synced).
-ament_add_gtest(test_home_on_current_position test_home_on_current_position.cpp)
-target_link_libraries(test_home_on_current_position lely_motion_controller_bridge)
-ament_add_gtest(test_drive_objects test_drive_objects.cpp)
-target_link_libraries(test_drive_objects lely_motion_controller_bridge)
-
-# Motor groups: the registry and what a group may change of its members.
-ament_add_gtest(test_motor_group test_motor_group.cpp)
-target_link_libraries(test_motor_group lely_motion_controller_bridge)
-
 ament_add_gtest(test_command402 test_command402.cpp)
 target_link_libraries(test_command402 lely_motion_controller_bridge)
 # Bus with one drive whose controlword and statusword are PDO-mapped, for the Motor402 tests.

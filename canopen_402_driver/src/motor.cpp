@@ -17,13 +17,10 @@
 //
 
 #include "canopen_402_driver/motor.hpp"
-
-#include <cmath>
 using namespace ros2_canopen;
 
 bool Motor402::setTarget(double val)
 {
-  if (std::isnan(val)) return true;  // NaN: no command, the drive holds its target
   if (state_handler_.getState() == State402::Operation_Enable)
   {
     std::scoped_lock lock(mode_mutex_);

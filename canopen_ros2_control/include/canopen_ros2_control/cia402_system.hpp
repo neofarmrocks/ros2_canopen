@@ -29,10 +29,7 @@
 #include <cmath>
 #include <future>
 #include <limits>
-#include <map>
-#include <string>
 #include <utility>
-#include <vector>
 
 #include "canopen_402_driver/cia402_driver.hpp"
 #include "canopen_ros2_control/canopen_system.hpp"
@@ -60,10 +57,9 @@ struct MotorTriggerCommand
 
 struct MotorTarget : public MotorTriggerCommand
 {
-  // NaN: no command until a controller writes one.
-  double position_value{std::numeric_limits<double>::quiet_NaN()};
-  double velocity_value{std::numeric_limits<double>::quiet_NaN()};
-  double torque_value{std::numeric_limits<double>::quiet_NaN()};
+  double position_value;
+  double velocity_value;
+  double torque_value;
 };
 
 struct MotorNodeData
@@ -74,26 +70,12 @@ struct MotorNodeData
   double actual_effort;
   double present{0.0};  // booted, alive and a PDO received
   double armed{0.0};    // commands reach the device
-  double homing{0.0};   // outcome of the last homing (cia402::HomingResult)
-  double enabled{0.0};  // Operation Enabled
-  double fault{0.0};    // the drive's fault code while faulted (fault_code_*), 0 otherwise
-  double mode{0.0};     // 0x6061, signed
-  // How fault reads the last EMCY: its error code, or two manufacturer bytes.
-  bool fault_from_manufacturer{false};
-  uint8_t fault_offset{0};
-  // Joint interfaces the URDF declares beyond these, served by the motor's
-  // named channels (drive objects, extension); map nodes keep their address.
-  std::map<std::string, double> channel_states;
-  std::map<std::string, double> channel_commands;
 
   // basic control
   MotorTriggerCommand rearm;
   MotorTriggerCommand init;
   MotorTriggerCommand halt;
   MotorTriggerCommand recover;
-  // home on the current position so that it then reads home_offset (joint units)
-  MotorTriggerCommand home;
-  double home_offset{0.0};
 
   // mode control
   MotorTriggerCommand position_mode;
@@ -146,14 +128,6 @@ public:
   /// A released position, velocity or effort interface goes to NaN (no
   /// command): a controller deactivated while its device stays armed leaves
   /// its last value behind otherwise, and a velocity would keep running.
-  /// A joint with claim modes takes one motion interface at a time.
-  CANOPEN_ROS2_CONTROL__VISIBILITY_PUBLIC
-  hardware_interface::return_type prepare_command_mode_switch(
-    const std::vector<std::string> & start_interfaces,
-    const std::vector<std::string> & stop_interfaces) override;
-
-  /// The interface a joint with claim modes starts selects its mode, asked for
-  /// without waiting (cia402_engine synced).
   CANOPEN_ROS2_CONTROL__VISIBILITY_PUBLIC
   hardware_interface::return_type perform_command_mode_switch(
     const std::vector<std::string> & start_interfaces,
@@ -172,12 +146,6 @@ protected:
   }
 
 private:
-  /// Joint parameters position_mode, velocity_mode and effort_mode: the CiA 402
-  /// mode a controller claiming that interface selects. Joint -> interface -> mode.
-  std::map<std::string, std::map<std::string, uint16_t>> claim_modes_;
-  /// The motion interface each joint with claim modes holds, empty for none.
-  std::map<std::string, std::string> claimed_;
-
   void switchModes(
     uint id, uint channel, const std::shared_ptr<ros2_canopen::Cia402Driver> & driver);
 

@@ -22,41 +22,11 @@
 #include <sys/types.h>
 #include "canopen_402_driver/node_interfaces/node_canopen_402_driver.hpp"
 #include "canopen_core/driver_error.hpp"
-#include "pluginlib/class_loader.hpp"
 
-#include <algorithm>
-#include <cmath>
-#include <limits>
-#include <map>
 #include <optional>
-#include <stdexcept>
-#include <string>
 
 using namespace ros2_canopen::node_interfaces;
 using namespace std::placeholders;
-
-template <class NODETYPE>
-bool NodeCanopen402Driver<NODETYPE>::powered()
-{
-  if (this->is_armed())
-  {
-    for (const auto & channel : channels_)
-    {
-      if (!channel.motor) continue;
-      switch (ros2_canopen::cia402::decode_statusword(channel.motor->statusword()))
-      {
-        case ros2_canopen::cia402::Cia402State::SwitchedOn:
-        case ros2_canopen::cia402::Cia402State::OperationEnabled:
-        case ros2_canopen::cia402::Cia402State::QuickStopActive:
-        case ros2_canopen::cia402::Cia402State::FaultReactionActive:
-          return true;
-        default:
-          break;
-      }
-    }
-  }
-  return NodeCanopenProxyDriver<NODETYPE>::powered();
-}
 
 template <class NODETYPE>
 NodeCanopen402Driver<NODETYPE>::NodeCanopen402Driver(NODETYPE * node)
@@ -557,174 +527,11 @@ void NodeCanopen402Driver<NODETYPE>::add_to_master()
   NodeCanopenProxyDriver<NODETYPE>::add_to_master();
   // Create separate Motor402 instance for each channel
   channels_.resize(num_channels_);
-  const auto & config = this->config_;
-  const bool synced =
-    config["cia402_engine"] && config["cia402_engine"].template as<std::string>() == "synced";
-  if (!synced)
-  {
-    for (uint8_t ch = 0; ch < num_channels_; ++ch)
-    {
-      channels_[ch].motor = std::make_shared<Motor402>(
-        this->lely_driver_, switching_state_, homing_timeout_seconds_, ch);
-    }
-    return;
-  }
-
-  // cia402_engine: synced: each channel is stepped at every SYNC on the
-  // CANopen thread, and no command waits in the caller's control loop.
-  SyncedMotorConfig synced_config;
-  const auto read = [&config](const char * key, auto fallback)
-  { return config[key] ? config[key].template as<decltype(fallback)>() : fallback; };
-  synced_config.initial_mode =
-    static_cast<uint16_t>(read("operation_mode", int{MotorBase::Profiled_Position}));
-  synced_config.enable_timeout_cycles = read("enable_timeout_cycles", uint32_t{200});
-  synced_config.stop_cycles = read("stop_cycles", uint32_t{100});
-  synced_config.max_step = read("max_step", int32_t{0});
-  synced_config.pp_handshake = read("pp_handshake", true);
-  synced_config.following_error_stop = read("following_error_stop", true);
-  synced_config.command_timeout_cycles = read("command_timeout_cycles", uint32_t{0});
-  synced_config.homing_method = static_cast<int8_t>(read("homing_method", int{0}));
-  synced_config.homing_mode_switch_cycles = read("homing_mode_switch_cycles", uint32_t{100});
-  synced_config.homing_timeout_cycles = read("homing_timeout_cycles", uint32_t{200});
-  synced_config.homing_save_cycles = read("homing_save_cycles", uint32_t{0});
-  synced_config.mode_switch_wait_cycles = read("mode_switch_wait_cycles", uint32_t{100});
-  synced_config.standstill_velocity = read("standstill_velocity", int32_t{0});
-  synced_config.torque_limit = read("torque_limit", int32_t{0});
-  synced_config.torque_limit_cycles = read("torque_limit_cycles", uint32_t{1});
-  // Drive objects by SDO, manufacturer objects not shifted per channel.
-  if (const auto sto = config["sto"])
-  {
-    const auto get = [&sto](const char * key, auto fallback)
-    { return sto[key] ? sto[key].template as<decltype(fallback)>() : fallback; };
-    auto & c = synced_config.sto;
-    c.index = get("index", uint16_t{0});
-    c.sub_index = static_cast<uint8_t>(get("sub_index", uint16_t{0}));
-    c.mask = get("mask", uint32_t{0});
-    c.fault_mask = get("fault_mask", uint32_t{0});
-    c.active_low = get("active_low", false);
-    c.reset_on_release = get("reset_on_release", false);
-    c.period_cycles = get("period_cycles", uint32_t{50});
-  }
-  if (const auto limit = config["torque_limit_object"])
-  {
-    const auto get = [&limit](const char * key, auto fallback)
-    { return limit[key] ? limit[key].template as<decltype(fallback)>() : fallback; };
-    auto & c = synced_config.torque_limit_object;
-    c.index = get("index", uint16_t{0});
-    c.sub_index = static_cast<uint8_t>(get("sub_index", uint16_t{0}));
-    c.full_scale = get("full_scale", uint32_t{1000});
-    c.max = get("max", uint32_t{0xFFFF});
-    c.rated_torque = get("rated_torque", uint32_t{0});
-    c.fallback = get("fallback", std::numeric_limits<double>::quiet_NaN());
-  }
-  // The drive's own fault code, read with 0x603F when it is found in Fault.
-  if (const auto object = config["fault_code_object"])
-  {
-    const auto get = [&object](const char * key)
-    { return object[key] ? object[key].template as<uint16_t>() : uint16_t{0}; };
-    synced_config.fault_code_object.index = get("index");
-    synced_config.fault_code_object.sub_index = static_cast<uint8_t>(get("sub_index"));
-  }
-  // A manufacturer mode, run by a plugin: extension: {plugin, params}.
-  if (const auto extension = config["extension"])
-  {
-    if (config["operation_mode"] || num_channels_ != 1)
-    {
-      throw std::runtime_error(
-        "extension: its mode replaces operation_mode, on a device of one channel");
-    }
-    const auto plugin = extension["plugin"].template as<std::string>();
-    auto loader = std::make_shared<pluginlib::ClassLoader<DriveExtension>>(
-      "canopen_402_driver", "ros2_canopen::DriveExtension");
-    std::shared_ptr<DriveExtension> instance = loader->createSharedInstance(plugin);
-    std::map<std::string, std::string> params;
-    for (const auto & entry : extension["params"])
-    {
-      params[entry.first.template as<std::string>()] = entry.second.template as<std::string>();
-    }
-    // 0x1006, the master's SYNC period (us).
-    const auto period_us = this->master_->template Read<uint32_t>(0x1006, 0);
-    const auto logger = this->node_->get_logger();
-    instance->configure(
-      period_us > 0 ? period_us * 1e-6 : 0.01, params,
-      [logger](ExtensionLogLevel level, const std::string & text)
-      {
-        if (level == ExtensionLogLevel::Error)
-          RCLCPP_ERROR(logger, "%s", text.c_str());
-        else if (level == ExtensionLogLevel::Warn)
-          RCLCPP_WARN(logger, "%s", text.c_str());
-        else
-          RCLCPP_INFO(logger, "%s", text.c_str());
-      });
-    synced_config.extension_library = loader;
-    synced_config.extension = instance;
-  }
-  // A member of a motor group, run by a plugin: group: {plugin, name, member, params}.
-  if (const auto group = config["group"])
-  {
-    if (num_channels_ != 1)
-    {
-      throw std::runtime_error("group: a member device has one channel");
-    }
-    const auto plugin = group["plugin"].template as<std::string>();
-    const auto name = group["name"].template as<std::string>();
-    const auto member = group["member"].template as<std::string>();
-    std::map<std::string, std::string> params;
-    for (const auto & entry : group["params"])
-    {
-      params[entry.first.template as<std::string>()] = entry.second.template as<std::string>();
-    }
-    const auto period_us = this->master_->template Read<uint32_t>(0x1006, 0);
-    const auto logger = this->node_->get_logger();
-    auto handle = find_or_make_group(
-      plugin, name, params,
-      [&]()
-      {
-        auto loader = std::make_shared<pluginlib::ClassLoader<MotorGroup>>(
-          "canopen_402_driver", "ros2_canopen::MotorGroup");
-        auto made = std::make_shared<MotorGroupHandle>();
-        made->group = loader->createSharedInstance(plugin);
-        made->library = loader;
-        made->group->configure(
-          period_us > 0 ? period_us * 1e-6 : 0.01, params,
-          [logger](ExtensionLogLevel level, const std::string & text)
-          {
-            if (level == ExtensionLogLevel::Error)
-              RCLCPP_ERROR(logger, "%s", text.c_str());
-            else if (level == ExtensionLogLevel::Warn)
-              RCLCPP_WARN(logger, "%s", text.c_str());
-            else
-              RCLCPP_INFO(logger, "%s", text.c_str());
-          });
-        return made;
-      });
-    const auto members = handle->group->members();
-    const auto it = std::find(members.begin(), members.end(), member);
-    if (it == members.end())
-    {
-      throw std::runtime_error("group " + name + ": no member " + member);
-    }
-    synced_config.group = handle;
-    synced_config.group_member = static_cast<size_t>(it - members.begin());
-    synced_config.counts_per_unit = std::abs(scale_pos_to_dev_);
-  }
-  std::vector<std::shared_ptr<SyncedMotor402>> motors;
   for (uint8_t ch = 0; ch < num_channels_; ++ch)
   {
-    auto motor = std::make_shared<SyncedMotor402>(this->lely_driver_, synced_config, ch);
-    motors.push_back(motor);
-    channels_[ch].motor = motor;
+    channels_[ch].motor =
+      std::make_shared<Motor402>(this->lely_driver_, switching_state_, homing_timeout_seconds_, ch);
   }
-  // Replaces the io channels' own step (proxy add_to_master): stepped here too.
-  this->lely_driver_->set_sync_function(
-    [motors, io = this->io_]()
-    {
-      if (io) io->step();
-      for (const auto & motor : motors)
-      {
-        motor->step();
-      }
-    });
 }
 
 template <class NODETYPE>
@@ -913,34 +720,6 @@ bool NodeCanopen402Driver<NODETYPE>::halt_motor(uint8_t channel)
 }
 
 template <class NODETYPE>
-bool NodeCanopen402Driver<NODETYPE>::home_motor(double position, uint8_t channel)
-{
-  if (!this->activated_.load() || channel >= channels_.size() || !channels_[channel].motor)
-  {
-    return false;
-  }
-  const auto & ch = channels_[channel];
-  return ch.motor->handleHome(position * ch.scale_pos_to_dev + ch.offset_pos_to_dev);
-}
-
-template <class NODETYPE>
-bool NodeCanopen402Driver<NODETYPE>::request_mode(uint16_t mode, uint8_t channel)
-{
-  if (!this->activated_.load() || channel >= channels_.size() || !channels_[channel].motor)
-  {
-    return false;
-  }
-  return channels_[channel].motor->requestMode(mode);
-}
-
-template <class NODETYPE>
-uint8_t NodeCanopen402Driver<NODETYPE>::get_homing_result(uint8_t channel)
-{
-  if (channel >= channels_.size() || !channels_[channel].motor) return 0;
-  return channels_[channel].motor->homingResult();
-}
-
-template <class NODETYPE>
 bool NodeCanopen402Driver<NODETYPE>::set_operation_mode(uint16_t mode, uint8_t channel)
 {
   if (this->activated_.load())
@@ -958,7 +737,10 @@ bool NodeCanopen402Driver<NODETYPE>::set_operation_mode(uint16_t mode, uint8_t c
     {
       return channels_[channel].motor->enterModeAndWait(mode);
     }
-    return true;  // already there
+    else
+    {
+      return false;
+    }
   }
   return false;
 }

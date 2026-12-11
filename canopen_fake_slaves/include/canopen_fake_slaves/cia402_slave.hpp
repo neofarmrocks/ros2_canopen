@@ -14,8 +14,6 @@
 
 #ifndef CIA402_SLAVE_HPP
 #define CIA402_SLAVE_HPP
-#include <lely/co/nmt.hpp>
-#include <lely/co/ssdo.hpp>
 #include <lely/coapp/slave.hpp>
 #include <lely/ev/co_task.hpp>
 #include <lely/ev/loop.hpp>
@@ -29,7 +27,6 @@
 #include <cmath>
 #include <mutex>
 #include <thread>
-#include <vector>
 
 #include "canopen_fake_slaves/base_slave.hpp"
 #include "canopen_fake_slaves/motion_generator.hpp"
@@ -40,17 +37,6 @@ using namespace std::chrono_literals;
 
 namespace ros2_canopen
 {
-
-/// Faults and an SDO server outage set at run time, applied on the CANopen
-/// thread at the next controlword.
-struct SlaveRequests
-{
-  std::atomic<uint16_t> fault{0};  ///< each new value but 0: Fault, 0x603F = it, no EMCY
-  std::atomic<uint16_t> emcy{0};   ///< each new value but 0: Fault and an EMCY with it
-  /// true: the SDO server stops answering, until the next NMT state change. Set
-  /// it once the master booted the slave: it boots through SDO.
-  std::atomic<bool> sdo_silent{false};
-};
 
 class CIA402MockSlave : public canopen::BasicSlave
 {
@@ -65,27 +51,6 @@ public:
     operation_mode.store(No_Mode);
     control_cycle_period = 0.01;
     actual_position = 0.0;
-  }
-
-  /// While *stalled is true, profile velocity reads 0 whatever the target, as
-  /// a motor blocked by its load. The flag must outlive the slave.
-  void set_stall_flag(const std::atomic<bool> * stalled) { stalled_ = stalled; }
-
-  /// The run-time requests; they must outlive the slave. An EMCY repeats its
-  /// error code in its last two manufacturer bytes.
-  void set_requests(const SlaveRequests * requests) { requests_ = requests; }
-
-  /// Fault with these codes in 0x603F and the manufacturer object 0x2001, and
-  /// no EMCY: a drive the bus that ran before left in fault. A fault reset
-  /// clears it.
-  void set_fault(uint16_t code, uint16_t manufacturer_code)
-  {
-    fault_code_.store(code);
-    manufacturer_fault_code_.store(manufacturer_code);
-    state.store(InternalState::Fault);
-    std::scoped_lock<std::mutex> lock(w_mutex);
-    status_word = 1U << SW_Fault;
-    (*this)[CiaRegister::StatusWord][0] = status_word;
   }
 
   virtual ~CIA402MockSlave()
@@ -230,42 +195,6 @@ protected:
   double actual_speed;
   double acceleration;
   double control_cycle_period;
-  const std::atomic<bool> * stalled_ = nullptr;
-  std::atomic<uint16_t> fault_code_{0};
-  std::atomic<uint16_t> manufacturer_fault_code_{0};
-  const SlaveRequests * requests_ = nullptr;
-  // CANopen thread only.
-  uint16_t fault_raised_{0};
-  uint16_t emcy_raised_{0};
-  bool sdo_stopped_{false};
-
-  void apply_requests()
-  {
-    if (requests_->sdo_silent.load() && !sdo_stopped_)
-    {
-      sdo_stopped_ = true;
-      // nmt() is the C object lely::CONMT wraps.
-      reinterpret_cast<lely::CONMT *>(nmt())->getSSDO(1)->stop();
-    }
-    const uint16_t fault = requests_->fault.load();
-    if (fault != fault_raised_)
-    {
-      fault_raised_ = fault;
-      if (fault != 0) set_fault(fault, manufacturer_fault_code_.load());
-    }
-    const uint16_t emcy = requests_->emcy.load();
-    if (emcy != emcy_raised_)
-    {
-      emcy_raised_ = emcy;
-      if (emcy != 0)
-      {
-        const uint8_t msef[5] = {
-          0, 0, 0, static_cast<uint8_t>(emcy), static_cast<uint8_t>(emcy >> 8)};
-        this->Error(emcy, 0x01, msef);
-        set_fault(fault_code_.load(), manufacturer_fault_code_.load());
-      }
-    }
-  }
 
   void run_profiled_position_mode()
   {
@@ -465,10 +394,9 @@ protected:
         old_target = target_velocity;
         RCLCPP_INFO(rclcpp::get_logger("cia402_slave"), "New target velocity: %f", target_velocity);
       }
-      const double velocity = (stalled_ && stalled_->load()) ? 0.0 : target_velocity;
-      (*this)[CiaRegister::ActualVelocity][0] = (int32_t)(velocity * 1000);
+      (*this)[CiaRegister::ActualVelocity][0] = (int32_t)(target_velocity * 1000);
       (*this)[CiaRegister::ActualPosition][0] =
-        (int32_t)((actual_position + velocity * control_cycle_period_d) * 1000.0);
+        (int32_t)((actual_position + target_velocity * control_cycle_period_d) * 1000.0);
       std::this_thread::sleep_for(
         std::chrono::milliseconds(((int32_t)(control_cycle_period_d * 1000.0))));
     }
@@ -537,7 +465,7 @@ protected:
       case InternalState::Fault_Reaction_Active:
         break;
       case InternalState::Fault:
-        on_fault();
+        RCLCPP_INFO(rclcpp::get_logger("cia402_slave"), "Fault");
         break;
       default:
         break;
@@ -620,20 +548,6 @@ protected:
   }
 
   void on_not_ready_to_switch_on() { set_switch_on_disabled(); }
-
-  void on_fault()
-  {
-    if (is_faul_reset())
-    {
-      fault_code_.store(0);
-      manufacturer_fault_code_.store(0);
-      set_switch_on_disabled();
-    }
-    // Written again at every controlword: an NMT reset node restores the defaults.
-    std::scoped_lock<std::mutex> lock(w_mutex);
-    (*this)[0x603F][0] = fault_code_.load();
-    (*this)[0x2001][0] = manufacturer_fault_code_.load();
-  }
 
   void on_switch_on_disabled()
   {
@@ -900,7 +814,6 @@ protected:
         std::scoped_lock<std::mutex> lock(w_mutex);
         control_word = (*this)[CiaRegister::ControlWord][0];
       }
-      if (requests_) apply_requests();
       set_new_status_word_and_state();
       {
         std::scoped_lock<std::mutex> lock(w_mutex);
@@ -962,63 +875,6 @@ public:
   explicit CIA402Slave(const std::string & node_name, bool intra_process_comms = false)
   : BaseSlave(node_name, intra_process_comms)
   {
-    // stalled (settable at run time): profile velocity reads 0 whatever the target.
-    stalled_.store(this->declare_parameter("stalled", false));
-    // fault_code (0x603F), manufacturer_fault_code (0x2001): boots in Fault, no
-    // EMCY. At run time, each new fault_code but 0 faults again, and so does
-    // each new emcy_fault but 0, with an EMCY; sdo_silent: see SlaveRequests.
-    fault_code_ = static_cast<uint16_t>(this->declare_parameter("fault_code", 0));
-    manufacturer_fault_code_ =
-      static_cast<uint16_t>(this->declare_parameter("manufacturer_fault_code", 0));
-    requests_.fault.store(fault_code_);
-    requests_.emcy.store(static_cast<uint16_t>(this->declare_parameter("emcy_fault", 0)));
-    requests_.sdo_silent.store(this->declare_parameter("sdo_silent", false));
-    stalled_callback_ = this->add_on_set_parameters_callback(
-      [this](const std::vector<rclcpp::Parameter> & parameters)
-      {
-        rcl_interfaces::msg::SetParametersResult result;
-        result.successful = true;
-        for (const auto & parameter : parameters)
-        {
-          const auto & name = parameter.get_name();
-          if (name == "fault_code" || name == "emcy_fault")
-          {
-            if (parameter.get_type() != rclcpp::ParameterType::PARAMETER_INTEGER)
-            {
-              result.successful = false;
-              result.reason = name + " must be an integer";
-              return result;
-            }
-            (name == "fault_code" ? requests_.fault : requests_.emcy)
-              .store(static_cast<uint16_t>(parameter.as_int()));
-            continue;
-          }
-          if (name == "sdo_silent")
-          {
-            if (parameter.get_type() != rclcpp::ParameterType::PARAMETER_BOOL)
-            {
-              result.successful = false;
-              result.reason = "sdo_silent must be a bool";
-              return result;
-            }
-            requests_.sdo_silent.store(parameter.as_bool());
-            continue;
-          }
-          if (parameter.get_name() != "stalled")
-          {
-            continue;
-          }
-          if (parameter.get_type() != rclcpp::ParameterType::PARAMETER_BOOL)
-          {
-            result.successful = false;
-            result.reason = "stalled must be a bool";
-            return result;
-          }
-          stalled_.store(parameter.as_bool());
-          RCLCPP_INFO(this->get_logger(), "stalled %s", parameter.as_bool() ? "true" : "false");
-        }
-        return result;
-      });
   }
 
   void run() override
@@ -1050,12 +906,6 @@ public:
       });
 
     DelayedBootSlave slave(timer, chan, slave_config_.c_str(), "", node_id_);
-    slave.set_stall_flag(&stalled_);
-    if (fault_code_ != 0 || manufacturer_fault_code_ != 0)
-    {
-      slave.set_fault(fault_code_, manufacturer_fault_code_);
-    }
-    slave.set_requests(&requests_);
     slave.DelayedReset();
 
     RCLCPP_INFO(this->get_logger(), "Created cia402 slave for node_id %i.", node_id_);
@@ -1065,13 +915,6 @@ public:
     RCLCPP_INFO(this->get_logger(), "Stopped CANopen Event Loop.");
     rclcpp::shutdown();
   }
-
-private:
-  std::atomic<bool> stalled_{false};
-  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr stalled_callback_;
-  SlaveRequests requests_;
-  uint16_t fault_code_{0};
-  uint16_t manufacturer_fault_code_{0};
 };
 }  // namespace ros2_canopen
 #endif

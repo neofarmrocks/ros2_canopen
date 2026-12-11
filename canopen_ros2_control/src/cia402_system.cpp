@@ -25,45 +25,10 @@
 #include "canopen_ros2_control/cia402_system.hpp"
 #include <hardware_interface/types/hardware_interface_type_values.hpp>
 
-#include <algorithm>
-#include <limits>
-#include <set>
-#include <string>
-#include <vector>
-
 namespace
 {
 auto const kLogger = rclcpp::get_logger("Cia402System");
-constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
-// Joint interfaces of its own; any other one the URDF declares is a named channel.
-const std::set<std::string> kStates{"position", "velocity", "effort", "present", "armed",
-                                    "homing",   "enabled",  "fault",  "mode"};
-const std::set<std::string> kCommands{
-  "position",
-  "velocity",
-  "effort",
-  "rearm_cmd",
-  "rearm_fbk",
-  "init_cmd",
-  "init_fbk",
-  "halt_cmd",
-  "halt_fbk",
-  "recover_cmd",
-  "recover_fbk",
-  "home_cmd",
-  "home_fbk",
-  "home_offset",
-  "position_mode_cmd",
-  "position_mode_fbk",
-  "velocity_mode_cmd",
-  "velocity_mode_fbk",
-  "cyclic_velocity_mode_cmd",
-  "cyclic_velocity_mode_fbk",
-  "cyclic_position_mode_cmd",
-  "cyclic_position_mode_fbk",
-  "interpolated_position_mode_cmd",
-  "interpolated_position_mode_fbk"};
-}  // namespace
+}
 
 namespace canopen_ros2_control
 {
@@ -77,53 +42,6 @@ hardware_interface::CallbackReturn Cia402System::on_init(
   if (ret_val != hardware_interface::CallbackReturn::SUCCESS)
   {
     return ret_val;
-  }
-  for (const auto & joint : info_.joints)
-  {
-    for (const auto & interface :
-         {hardware_interface::HW_IF_POSITION, hardware_interface::HW_IF_VELOCITY,
-          hardware_interface::HW_IF_EFFORT})
-    {
-      const auto mode = joint.parameters.find(std::string(interface) + "_mode");
-      if (mode == joint.parameters.end()) continue;
-      claim_modes_[joint.name][interface] = static_cast<uint16_t>(std::stoi(mode->second));
-    }
-    const auto node = joint.parameters.find("node_id");
-    if (node == joint.parameters.end()) continue;
-    const auto channel = joint.parameters.find("channel");
-    auto & m = motor_data_[getMotorKey(
-      static_cast<uint>(std::stoi(node->second)),
-      channel == joint.parameters.end() ? 0 : static_cast<uint>(std::stoi(channel->second)))];
-    const auto from = joint.parameters.find("fault_code_from");
-    if (from != joint.parameters.end())
-    {
-      if (from->second != "emcy" && from->second != "emcy_manufacturer")
-      {
-        RCLCPP_ERROR(
-          kLogger, "%s: fault_code_from must be emcy|emcy_manufacturer", joint.name.c_str());
-        return CallbackReturn::ERROR;
-      }
-      m.fault_from_manufacturer = from->second == "emcy_manufacturer";
-    }
-    const auto offset = joint.parameters.find("fault_code_offset");
-    if (offset != joint.parameters.end())
-    {
-      const int value = std::stoi(offset->second);
-      if (value < 0 || value > 3)
-      {
-        RCLCPP_ERROR(kLogger, "%s: fault_code_offset must be 0-3", joint.name.c_str());
-        return CallbackReturn::ERROR;
-      }
-      m.fault_offset = static_cast<uint8_t>(value);
-    }
-    for (const auto & i : joint.state_interfaces)
-    {
-      if (!kStates.count(i.name)) m.channel_states[i.name] = kNaN;
-    }
-    for (const auto & i : joint.command_interfaces)
-    {
-      if (!kCommands.count(i.name)) m.channel_commands[i.name] = kNaN;
-    }
   }
 
   return CallbackReturn::SUCCESS;
@@ -153,13 +71,6 @@ void Cia402System::initDeviceContainer()
     { canopen_data_[id].rpdo_data.set_data(data); };
     // register callback
     driver->register_rpdo_cb(rpdo_cb);
-
-    auto emcy_cb = [&](ros2_canopen::COEmcy data, uint8_t id)
-    {
-      canopen_data_[id].emcy_data.set_emcy(data);
-      log_emcy(id, data);
-    };
-    driver->register_emcy_cb(emcy_cb);
 
     RCLCPP_INFO(
       kLogger, "\nRegistered driver:\n    name: '%s'\n    node_id: '0x%X'",
@@ -218,19 +129,6 @@ std::vector<hardware_interface::StateInterface> Cia402System::export_state_inter
       info_.joints[i].name, "present", &motor_data_[motor_key].present));
     state_interfaces.emplace_back(hardware_interface::StateInterface(
       info_.joints[i].name, "armed", &motor_data_[motor_key].armed));
-    state_interfaces.emplace_back(hardware_interface::StateInterface(
-      info_.joints[i].name, "homing", &motor_data_[motor_key].homing));
-    state_interfaces.emplace_back(hardware_interface::StateInterface(
-      info_.joints[i].name, "enabled", &motor_data_[motor_key].enabled));
-    state_interfaces.emplace_back(hardware_interface::StateInterface(
-      info_.joints[i].name, "fault", &motor_data_[motor_key].fault));
-    state_interfaces.emplace_back(hardware_interface::StateInterface(
-      info_.joints[i].name, "mode", &motor_data_[motor_key].mode));
-    for (auto & [name, value] : motor_data_[motor_key].channel_states)
-    {
-      state_interfaces.emplace_back(
-        hardware_interface::StateInterface(info_.joints[i].name, name, &value));
-    }
   }
 
   return state_interfaces;
@@ -294,14 +192,6 @@ std::vector<hardware_interface::CommandInterface> Cia402System::export_command_i
     command_interfaces.emplace_back(hardware_interface::CommandInterface(
       info_.joints[i].name, "recover_fbk", &motor_data_[motor_key].recover.resp));
 
-    // home on the current position
-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
-      info_.joints[i].name, "home_cmd", &motor_data_[motor_key].home.ons_cmd));
-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
-      info_.joints[i].name, "home_fbk", &motor_data_[motor_key].home.resp));
-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
-      info_.joints[i].name, "home_offset", &motor_data_[motor_key].home_offset));
-
     // set position mode
     command_interfaces.emplace_back(hardware_interface::CommandInterface(
       info_.joints[i].name, "position_mode_cmd", &motor_data_[motor_key].position_mode.ons_cmd));
@@ -335,11 +225,6 @@ std::vector<hardware_interface::CommandInterface> Cia402System::export_command_i
     command_interfaces.emplace_back(hardware_interface::CommandInterface(
       info_.joints[i].name, "interpolated_position_mode_fbk",
       &motor_data_[motor_key].interpolated_position_mode.resp));
-    for (auto & [name, value] : motor_data_[motor_key].channel_commands)
-    {
-      command_interfaces.emplace_back(
-        hardware_interface::CommandInterface(info_.joints[i].name, name, &value));
-    }
   }
 
   return command_interfaces;
@@ -348,39 +233,6 @@ std::vector<hardware_interface::CommandInterface> Cia402System::export_command_i
 hardware_interface::CallbackReturn Cia402System::on_activate(
   const rclcpp_lifecycle::State & previous_state)
 {
-  // Every declared channel must be one the motor serves: a typo, or a model
-  // without the capability, fails here rather than reading NaN forever.
-  auto drivers = device_container_->get_registered_drivers();
-  for (const auto & [key, m] : motor_data_)
-  {
-    if (m.channel_states.empty() && m.channel_commands.empty()) continue;
-    const auto motor = std::static_pointer_cast<ros2_canopen::Cia402Driver>(drivers[key.first])
-                         ->motor(static_cast<uint8_t>(key.second));
-    auto states = motor ? motor->stateChannels() : std::vector<std::string>{};
-    // A drive's io inputs (its digital inputs, say) are joint states too.
-    const auto io =
-      std::static_pointer_cast<ros2_canopen::Cia402Driver>(drivers[key.first])->io_channels();
-    for (const auto & entry : m.channel_states)
-    {
-      if (io && io->has_input(entry.first)) states.push_back(entry.first);
-    }
-    auto commands = motor ? motor->commandChannels() : std::vector<std::string>{};
-    const auto served = [](const std::vector<std::string> & names, const std::string & name)
-    { return std::find(names.begin(), names.end(), name) != names.end(); };
-    for (const auto & group :
-         {std::make_pair(&m.channel_states, &states),
-          std::make_pair(&m.channel_commands, &commands)})
-    {
-      for (const auto & entry : *group.first)
-      {
-        if (served(*group.second, entry.first)) continue;
-        RCLCPP_ERROR(
-          kLogger, "Node 0x%X channel %u: no %s interface '%s' served by its drive", key.first,
-          key.second, group.first == &m.channel_states ? "state" : "command", entry.first.c_str());
-        return CallbackReturn::ERROR;
-      }
-    }
-  }
   return CanopenSystem::on_activate(previous_state);
 }
 
@@ -428,37 +280,6 @@ hardware_interface::return_type Cia402System::read(
     motor_data_[it->first].actual_effort = motion_controller_driver->get_effort(channel);
     motor_data_[it->first].present = motion_controller_driver->is_present() ? 1.0 : 0.0;
     motor_data_[it->first].armed = motion_controller_driver->is_armed() ? 1.0 : 0.0;
-    motor_data_[it->first].homing = motion_controller_driver->get_homing_result(channel);
-    auto & m = it->second;
-    m.mode = static_cast<int8_t>(motion_controller_driver->get_mode(channel));
-    const auto motor = motion_controller_driver->motor(static_cast<uint8_t>(channel));
-    if (!motor) continue;
-    const uint16_t sw = motor->statusword();
-    const bool present = m.present > 0.5;
-    m.enabled = present && (sw & 0x6F) == 0x27 ? 1.0 : 0.0;
-    // Fault (x0xx 1000) or Fault Reaction Active (x0xx 1111).
-    const bool faulted = present && ((sw & 0x4F) == 0x08 || (sw & 0x4F) == 0x0F);
-    const auto & emcy = canopen_data_[node_id].emcy_data.original_emcy;
-    uint32_t code = emcy.eec;
-    if (m.fault_from_manufacturer && code != 0)
-    {
-      code = static_cast<uint32_t>(emcy.msef[m.fault_offset]) |
-             static_cast<uint32_t>(emcy.msef[m.fault_offset + 1]) << 8;
-    }
-    if (code == 0)
-    {
-      // No EMCY this session (a drive already in Fault at boot sends none): the
-      // code the driver read by SDO, the manufacturer one if asked for and read.
-      const auto read = motor->faultCodes();
-      code = m.fault_from_manufacturer && read.manufacturer != 0 ? read.manufacturer : read.cia;
-    }
-    // A fault nothing named, or not yet, reads 0x1000, the generic error.
-    m.fault = faulted ? (code != 0 ? code : 0x1000) : 0.0;
-    const auto io = motion_controller_driver->io_channels();
-    for (auto & [name, value] : m.channel_states)
-    {
-      value = io && io->has_input(name) ? io->input(name) : motor->channelState(name);
-    }
   }
 
   return ret_val;
@@ -467,7 +288,6 @@ hardware_interface::return_type Cia402System::read(
 hardware_interface::return_type Cia402System::write(
   const rclcpp::Time & time, const rclcpp::Duration & period)
 {
-  write_gpios();
   auto drivers = device_container_->get_registered_drivers();
 
   // Process NMT commands per node (not per channel)
@@ -521,20 +341,7 @@ hardware_interface::return_type Cia402System::write(
     handleHalt(node_id, channel, motion_controller_driver);
     handleInit(node_id, channel, motion_controller_driver);
     handleRecover(node_id, channel, motion_controller_driver);
-    runAsync(
-      motor, motor.home,
-      [driver = motion_controller_driver, channel, offset = motor.home_offset]()
-      { return std::isfinite(offset) && driver->home_motor(offset, channel); });
     switchModes(node_id, channel, motion_controller_driver);
-    // Not cleared while disarmed: a limit is a setting, and a request is a rise.
-    if (!motor.channel_commands.empty())
-    {
-      const auto m = motion_controller_driver->motor(static_cast<uint8_t>(channel));
-      for (const auto & [name, value] : motor.channel_commands)
-      {
-        if (m) m->setChannelCommand(name, value);
-      }
-    }
 
     if (motor.armed < 0.5)
     {
@@ -554,7 +361,6 @@ hardware_interface::return_type Cia402System::write(
     switch (mode)
     {
       case MotorBase::No_Mode:
-      case MotorBase::Homing:  // Motor402's own homing: no target
         break;
       case MotorBase::Profiled_Position:
       case MotorBase::Cyclic_Synchronous_Position:
@@ -569,75 +375,22 @@ hardware_interface::return_type Cia402System::write(
         target = motor.target.torque_value;
         break;
       default:
-        // A manufacturer mode (< 0) is a drive extension's: it takes no target.
-        if (static_cast<int16_t>(mode) >= 0) RCLCPP_INFO(kLogger, "Mode %u not supported", mode);
+        RCLCPP_INFO(kLogger, "Mode %u not supported", mode);
     }
-    // NaN: no command (Motor402 holds its last target, SyncedMotor402 holds a
-    // position and stops a velocity or a torque).
-    motion_controller_driver->set_target(target, channel);
+    // NaN: no command, the drive holds its last target
+    if (!std::isnan(target))
+    {
+      motion_controller_driver->set_target(target, channel);
+    }
   }
 
-  return hardware_interface::return_type::OK;
-}
-
-hardware_interface::return_type Cia402System::prepare_command_mode_switch(
-  const std::vector<std::string> & start_interfaces,
-  const std::vector<std::string> & stop_interfaces)
-{
-  for (const auto & [joint, modes] : claim_modes_)
-  {
-    std::string held = claimed_[joint];
-    if (!held.empty() && std::count(stop_interfaces.begin(), stop_interfaces.end(), held) > 0)
-    {
-      held.clear();
-    }
-    for (const auto & [interface, mode] : modes)
-    {
-      const std::string name = joint + "/" + interface;
-      if (std::count(start_interfaces.begin(), start_interfaces.end(), name) == 0) continue;
-      if (!held.empty())
-      {
-        RCLCPP_ERROR(
-          kLogger, "%s: %s claimed while %s is: one mode at a time", joint.c_str(), name.c_str(),
-          held.c_str());
-        return hardware_interface::return_type::ERROR;
-      }
-      held = name;
-    }
-  }
   return hardware_interface::return_type::OK;
 }
 
 hardware_interface::return_type Cia402System::perform_command_mode_switch(
-  const std::vector<std::string> & start_interfaces,
+  const std::vector<std::string> & /*start_interfaces*/,
   const std::vector<std::string> & stop_interfaces)
 {
-  auto drivers = device_container_->get_registered_drivers();
-  for (const auto & [joint, modes] : claim_modes_)
-  {
-    auto & held = claimed_[joint];
-    if (std::count(stop_interfaces.begin(), stop_interfaces.end(), held) > 0) held.clear();
-    for (const auto & [interface, mode] : modes)
-    {
-      const std::string name = joint + "/" + interface;
-      if (std::count(start_interfaces.begin(), start_interfaces.end(), name) == 0) continue;
-      held = name;
-      const auto & params = std::find_if(
-                              info_.joints.begin(), info_.joints.end(),
-                              [&joint](const auto & j) { return j.name == joint; })
-                              ->parameters;
-      const auto channel = params.find("channel");
-      const auto driver = std::static_pointer_cast<ros2_canopen::Cia402Driver>(
-        drivers[static_cast<uint8_t>(std::stoi(params.at("node_id")))]);
-      if (!driver->request_mode(
-            mode, channel == params.end() ? 0 : static_cast<uint8_t>(std::stoi(channel->second))))
-      {
-        RCLCPP_ERROR(kLogger, "%s: mode %u not available", joint.c_str(), mode);
-        return hardware_interface::return_type::ERROR;
-      }
-    }
-  }
-
   constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
   for (const auto & joint : info_.joints)
   {

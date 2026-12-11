@@ -17,7 +17,6 @@ find_package(rclcpp_lifecycle REQUIRED)
 
 add_library(node_canopen_proxy_driver
   src/node_interfaces/node_canopen_proxy_driver.cpp
-  src/io_channels.cpp
 )
 target_compile_features(node_canopen_proxy_driver PUBLIC c_std_99 cxx_std_17)  # Require C99 and C++17
 target_compile_options(node_canopen_proxy_driver PUBLIC -Wl,--no-undefined)

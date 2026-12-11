@@ -54,40 +54,23 @@ def generate_launch_description():
         description="CAN interface to be used by mock slave.",
     )
 
-    executable_arg = DeclareLaunchArgument(
-        "executable",
-        default_value=TextSubstitution(text="cia402_slave_node"),
-        description="Slave executable: cia402_slave_node, home_in_place_slave_node or "
-        "cia401_loopback_slave_node (on config/cia401_slave.eds).",
-    )
-
     node_name_arg = DeclareLaunchArgument(
         "node_name",
         default_value=TextSubstitution(text="basic_slave_node"),
         description="Name of the node.",
     )
 
-    # The boot fault of cia402_slave_node: see CIA402Slave.
-    fault_args = [
-        DeclareLaunchArgument(name, default_value=TextSubstitution(text=default))
-        for name, default in (
-            ("fault_code", "0"),
-            ("manufacturer_fault_code", "0"),
-        )
-    ]
-
     slave_node = launch_ros.actions.LifecycleNode(
         name=LaunchConfiguration("node_name"),
         namespace="",
         package="canopen_fake_slaves",
         output="screen",
-        executable=LaunchConfiguration("executable"),
+        executable="cia402_slave_node",
         parameters=[
             {
                 "slave_config": LaunchConfiguration("slave_config"),
                 "node_id": LaunchConfiguration("node_id"),
                 "can_interface_name": LaunchConfiguration("can_interface_name"),
-                **{a.name: LaunchConfiguration(a.name) for a in fault_args},
             }
         ],
     )
@@ -120,9 +103,6 @@ def generate_launch_description():
     ld.add_action(slave_config_arg)
     ld.add_action(can_interface_name_arg)
     ld.add_action(node_name_arg)
-    ld.add_action(executable_arg)
-    for arg in fault_args:
-        ld.add_action(arg)
     ld.add_action(slave_inactive_state_handler)
     ld.add_action(slave_node)
     ld.add_action(slave_configure)

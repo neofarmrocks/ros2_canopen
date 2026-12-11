@@ -26,7 +26,6 @@
 #include <vector>
 
 #include "canopen_402_driver/motor.hpp"
-#include "canopen_402_driver/synced_motor_402.hpp"
 #include "canopen_base_driver/lely_driver_bridge.hpp"
 #include "canopen_interfaces/srv/co_target_double.hpp"
 #include "canopen_proxy_driver/node_interfaces/node_canopen_proxy_driver.hpp"
@@ -48,7 +47,7 @@ class NodeCanopen402Driver : public NodeCanopenProxyDriver<NODETYPE>
 protected:
   struct ChannelContext
   {
-    std::shared_ptr<Cia402Motor> motor;
+    std::shared_ptr<Motor402> motor;
 
     // Resolved (effective) per-channel scale/offset values
     double scale_pos_to_dev{1000.0};
@@ -77,10 +76,6 @@ protected:
 
   std::vector<ChannelContext> channels_;
   uint8_t num_channels_{1};
-
-  /// Also an armed drive switched on, enabled, quick stopping or reacting to a
-  /// fault on any channel, as its last statusword says.
-  bool powered() override;
   std::vector<std::string> channel_names_;
 
   rclcpp::TimerBase::SharedPtr timer_;
@@ -259,25 +254,6 @@ public:
    * @param [out] response
    */
   bool set_operation_mode(uint16_t mode, uint8_t channel = 0);
-
-  /// Home on the current position so that it then reads position (joint
-  /// units), and wait for the outcome. Needs cia402_engine synced and a
-  /// homing_method; false otherwise or on failure.
-  bool home_motor(double position, uint8_t channel = 0);
-
-  /// Ask for an operation mode without waiting (cia402_engine synced); the
-  /// switch waits for standstill on the CANopen thread. False if unsupported.
-  bool request_mode(uint16_t mode, uint8_t channel = 0);
-
-  /// Outcome of the last homing (cia402::HomingResult), 0 before any.
-  uint8_t get_homing_result(uint8_t channel = 0);
-
-  /// The motor of a channel, for its named channels and statusword; null before
-  /// the driver is added to the master or for no such channel.
-  std::shared_ptr<Cia402Motor> motor(uint8_t channel = 0) const
-  {
-    return channel < channels_.size() ? channels_[channel].motor : nullptr;
-  }
 
   /**
    * @brief Service Callback to set profiled position mode

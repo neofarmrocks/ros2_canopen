@@ -71,15 +71,6 @@ public:
   {
     node_canopen_proxy_driver_->register_emcy_cb(emcy_cb);
   }
-
-  /// Booted, alive and a PDO received in this session.
-  bool is_present() { return node_canopen_proxy_driver_->is_present(); }
-  /// The device may receive commands.
-  bool is_armed() { return node_canopen_proxy_driver_->is_armed(); }
-  /// Arm the device again after a loss; no effect while it is absent.
-  void rearm() { node_canopen_proxy_driver_->rearm(); }
-  /// The node's io channels (its `channels` config), null without one.
-  std::shared_ptr<IoChannels> io_channels() { return node_canopen_proxy_driver_->io_channels(); }
 };
 }  // namespace ros2_canopen
 

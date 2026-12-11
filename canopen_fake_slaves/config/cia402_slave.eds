@@ -38,11 +38,10 @@ SupportedObjects=3
 3=0x1018
 
 [ManufacturerObjects]
-SupportedObjects=1
-1=0x2001
+SupportedObjects=0
 
 [OptionalObjects]
-SupportedObjects=68
+SupportedObjects=67
 1=0x1005
 2=0x1008
 3=0x1009
@@ -110,7 +109,6 @@ SupportedObjects=68
 65=0x60FF
 66=0x6502
 67=0x67FF
-68=0x603F
 
 [1000]
 ParameterName=Device Type
@@ -1079,22 +1077,6 @@ ObjectType=0x07
 DataType=0x0007
 AccessType=rw
 DefaultValue=0x00000000
-PDOMapping=0
-
-[2001]
-ParameterName=Manufacturer Fault Code
-ObjectType=0x07
-DataType=0x0006
-AccessType=ro
-DefaultValue=0
-PDOMapping=0
-
-[603F]
-ParameterName=Error Code 1
-ObjectType=0x07
-DataType=0x0006
-AccessType=ro
-DefaultValue=0
 PDOMapping=0
 
 [6040]

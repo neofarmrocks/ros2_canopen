@@ -35,26 +35,11 @@ if(BUILD_TESTING)
     add_launch_test(launch_tests/test_proxy_lifecycle_driver.py)
     # Cia402System on two canopen_fake_slaves CiA 402 slaves. Each test creates
     # its own vcan interface: run them with CAP_NET_ADMIN.
-    foreach(engine polled synced)
-      foreach(test boot hotplug link_supervision stale_command)
-        add_launch_test(launch_tests/test_cia402_system_${test}.py
-          TARGET test_cia402_system_${test}_${engine}
-          ENV CIA402_ENGINE=${engine}
-          TIMEOUT 240)
-      endforeach()
-    endforeach()
-    # Motor402 neither streams nor caps a CSP target, holds a velocity on NaN
-    # and reads no fault code by SDO: these run on the synced engine only.
-    foreach(test csp velocity mode_switch stall homing fault_code)
+    foreach(test boot hotplug link_supervision stale_command)
       add_launch_test(launch_tests/test_cia402_system_${test}.py
-        TARGET test_cia402_system_${test}_synced
-        ENV CIA402_ENGINE=synced
-        TIMEOUT 180)
+        TARGET test_cia402_system_${test}
+        TIMEOUT 240)
     endforeach()
-    # An io station on a ProxyDriver: no CiA 402 engine.
-    add_launch_test(launch_tests/test_cia402_system_io.py
-      TARGET test_cia402_system_io
-      TIMEOUT 180)
   endif()
 endif()
 
