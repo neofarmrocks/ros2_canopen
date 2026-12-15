@@ -83,6 +83,15 @@ public:
   }
 
   /**
+   * @brief Ends the boot and configuration processes before lely frees them
+   *
+   * lely aborts the SDO request such a process waits for while it frees the
+   * process, and that abort frees the process a second time. The event loop
+   * must be stopped.
+   */
+  ~LelyMasterBridge() override;
+
+  /**
    * @brief Asynchronous call for writing to an SDO
    *
    * @param [in] id               CANopen node id of the target device
