@@ -313,6 +313,7 @@ protected:
   bool bus_off_{false};
   bool demoted_{false};     ///< left Operational on its own: lost until it boots again
   bool pdos_stale_{false};  ///< PDOs stopped while the heartbeat holds: same
+  bool link_lost_{false};   ///< heartbeat or bus lost while present, not booted since
   std::chrono::steady_clock::time_point last_pdo_;
   std::chrono::milliseconds pdo_timeout_{0};  ///< 0: PDO freshness not supervised
   bool nmt_recovery_{false};
