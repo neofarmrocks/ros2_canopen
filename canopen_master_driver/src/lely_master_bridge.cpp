@@ -13,6 +13,7 @@
 //    See the License for the specific language governing permissions and
 //    limitations under the License.
 #include "canopen_master_driver/lely_master_bridge.hpp"
+#include <lely/co/dev.h>
 #include <chrono>
 #include <lely/co/dcf.hpp>
 
@@ -20,6 +21,37 @@ using namespace std::literals::chrono_literals;
 
 namespace ros2_canopen /* constant-expression */
 {
+void LelyMasterBridge::OnCommand(lely::canopen::NmtCommand cs) noexcept
+{
+  // Cancels the SDO requests and tells the drivers.
+  lely::canopen::AsyncMaster::OnCommand(cs);
+  constexpr uint16_t kSlaveAssignment = 0x1F81;
+  constexpr uint32_t kMandatory = 0x08;
+  // The C API: lely holds the node's lock here, which Device's accessors take.
+  // In C++ lely declares the same C struct under two names.
+  auto * const device = reinterpret_cast<co_dev_t *>(dev());
+  if (cs == lely::canopen::NmtCommand::RESET_COMM)
+  {
+    mandatory_.clear();
+    for (uint8_t id = 1; id <= 127; ++id)
+    {
+      const auto assignment = co_dev_get_val_u32(device, kSlaveAssignment, id);
+      if (!(assignment & kMandatory)) continue;
+      co_dev_set_val_u32(device, kSlaveAssignment, id, assignment & ~kMandatory);
+      mandatory_.push_back(id);
+    }
+  }
+  else if (cs == lely::canopen::NmtCommand::START)
+  {
+    for (const auto id : mandatory_)
+    {
+      const auto assignment = co_dev_get_val_u32(device, kSlaveAssignment, id);
+      co_dev_set_val_u32(device, kSlaveAssignment, id, assignment | kMandatory);
+    }
+    mandatory_.clear();
+  }
+}
+
 std::future<bool> LelyMasterBridge::async_write_sdo(uint8_t id, COData data, uint8_t datatype)
 {
   std::unique_lock<std::mutex> lck(sdo_mutex);
