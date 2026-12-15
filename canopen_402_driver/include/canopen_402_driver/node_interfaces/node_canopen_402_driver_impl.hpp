@@ -443,6 +443,8 @@ void NodeCanopen402Driver<NODETYPE>::activate(bool called_from_base)
 template <class NODETYPE>
 void NodeCanopen402Driver<NODETYPE>::deactivate(bool called_from_base)
 {
+  // Before the base drops the bridge: no step runs on a motor being reset.
+  if (this->lely_driver_) this->lely_driver_->unset_sync_function();
   NodeCanopenProxyDriver<NODETYPE>::deactivate(false);
   if (timer_ != nullptr)
   {
@@ -462,10 +464,12 @@ template <class NODETYPE>
 void NodeCanopen402Driver<NODETYPE>::poll_timer_callback()
 {
   NodeCanopenProxyDriver<NODETYPE>::poll_timer_callback();
+  const bool armed = this->is_armed();
   // Handle read/write for all motors
   for (auto & ch : channels_)
   {
     if (!ch.motor) continue;
+    ch.motor->setArmed(armed);
     ch.motor->handleRead();
     ch.motor->handleWrite();
   }
