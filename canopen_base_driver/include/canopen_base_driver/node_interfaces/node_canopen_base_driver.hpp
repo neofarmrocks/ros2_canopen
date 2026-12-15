@@ -105,6 +105,27 @@ public:
 
   virtual void remove_from_master();
 
+  /// Booted, alive and a PDO received in this session (DeviceLink).
+  bool is_present()
+  {
+    std::scoped_lock<std::mutex> lock(this->driver_mutex_);
+    return this->lely_driver_ && this->lely_driver_->is_present();
+  }
+
+  /// The device may receive commands (DeviceLink).
+  bool is_armed()
+  {
+    std::scoped_lock<std::mutex> lock(this->driver_mutex_);
+    return this->lely_driver_ && this->lely_driver_->is_armed();
+  }
+
+  /// Arm the device again after a loss; no effect while it is absent.
+  void rearm()
+  {
+    std::scoped_lock<std::mutex> lock(this->driver_mutex_);
+    if (this->lely_driver_) this->lely_driver_->rearm();
+  }
+
   /**
    * @brief Register a callback for NMT state change
    *
