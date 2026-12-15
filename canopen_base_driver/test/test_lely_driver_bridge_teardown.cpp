@@ -29,6 +29,17 @@ struct Master : lely::canopen::AsyncMaster
   bool has_driver(uint8_t id) const { return find(id) != end(); }
 };
 
+// Owned by the test: lely does not free a C++ task it drops.
+struct Callback : ev_task
+{
+  Callback()
+  : ev_task EV_TASK_INIT(
+      nullptr, [](ev_task * task) noexcept { static_cast<Callback *>(task)->ran = true; })
+  {
+  }
+  bool ran = false;
+};
+
 // The release of the driver is queued on the loop while one of its callbacks runs, so it comes
 // before the fiber of that callback: the process used to abort in fiber_resume_with().
 TEST(LelyDriverBridgeTeardown, ReleasedBeforeTheFiberOfItsLastCallback)
@@ -47,7 +58,7 @@ TEST(LelyDriverBridgeTeardown, ReleasedBeforeTheFiberOfItsLastCallback)
   auto driver = ros2_canopen::LelyDriverBridge::create(exec, master, 2, "drive", "master.dcf", "");
   std::weak_ptr<ros2_canopen::LelyDriverBridge> released = driver;
   bool registered_after_release = true;
-  bool callback_after_release = false;
+  Callback after_release;
   driver->GetExecutor().post(
     [&]()
     {
@@ -55,7 +66,7 @@ TEST(LelyDriverBridgeTeardown, ReleasedBeforeTheFiberOfItsLastCallback)
         [&]()
         {
           auto driver_exec = driver->GetExecutor();
-          driver_exec.post([&]() { callback_after_release = true; });
+          driver_exec.post(after_release);
           driver.reset();
           registered_after_release = master.has_driver(2);
           exec.post([&]() { ctx.shutdown(); });
@@ -65,5 +76,5 @@ TEST(LelyDriverBridgeTeardown, ReleasedBeforeTheFiberOfItsLastCallback)
 
   EXPECT_TRUE(released.expired());
   EXPECT_FALSE(registered_after_release);
-  EXPECT_FALSE(callback_after_release);
+  EXPECT_FALSE(after_release.ran);
 }
