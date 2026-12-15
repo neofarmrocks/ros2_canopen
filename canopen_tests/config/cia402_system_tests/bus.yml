@@ -18,7 +18,6 @@ defaults:
   pdo_timeout_ms: 500
   nmt_recovery: true
   boot: true
-  mandatory: false
   require_rearm: true
   heartbeat_producer: 100
   heartbeat_consumer: true
