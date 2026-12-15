@@ -117,7 +117,9 @@ hardware_interface::CallbackReturn RobotSystem::on_configure(
 {
   executor_ =
     std::make_shared<rclcpp::executors::MultiThreadedExecutor>(rclcpp::ExecutorOptions(), 2);
-  device_container_ = std::make_shared<ros2_canopen::DeviceContainer>(executor_);
+  // One container per hardware component (see CanopenSystem::on_configure).
+  device_container_ = std::make_shared<ros2_canopen::DeviceContainer>(
+    executor_, info_.name + "_device_container");
   executor_->add_node(device_container_);
 
   spin_thread_ = std::make_unique<std::thread>(&RobotSystem::spin, this);
