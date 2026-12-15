@@ -296,7 +296,7 @@ void NodeCanopenBaseDriver<NODETYPE>::add_to_master()
       // Lely runs posted tasks as noexcept: an exception escaping here terminates the process.
       try
       {
-        auto driver = std::make_shared<ros2_canopen::LelyDriverBridge>(
+        auto driver = ros2_canopen::LelyDriverBridge::create(
           *exec, *master, node_id, name, eds, bin, sdo_timeout, boot_timeout);
         driver->set_link_policy(arm_on_first_boot, require_rearm);
         driver->set_supervision(pdo_timeout, nmt_recovery);

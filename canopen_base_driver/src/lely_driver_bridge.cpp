@@ -78,6 +78,13 @@ std::string LelyBridgeErrCategory::message(int ev) const
   }
 }
 
+void LelyDriverBridge::detach() noexcept
+{
+  // BasicDriver inherits DriverBase privately: only a C-style cast reaches it.
+  this->master.Erase((canopen::DriverBase &)*this);
+  this->GetExecutor().abort_all();
+}
+
 void LelyDriverBridge::OnState(canopen::NmtState state) noexcept
 {
   canopen::NmtState st = state;

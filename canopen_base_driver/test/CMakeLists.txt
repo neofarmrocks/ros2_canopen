@@ -44,6 +44,9 @@ target_link_libraries(test_base_driver_component
   rclcpp_lifecycle::rclcpp_lifecycle
 )
 
+ament_add_gtest(test_lely_driver_bridge_teardown test_lely_driver_bridge_teardown.cpp)
+target_link_libraries(test_lely_driver_bridge_teardown lely_driver_bridge)
+
 ament_add_gtest(test_lely_driver_bridge test_lely_driver_bridge.cpp)
 target_link_libraries(test_lely_driver_bridge lely_driver_bridge)
 
