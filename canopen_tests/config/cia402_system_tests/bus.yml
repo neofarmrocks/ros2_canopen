@@ -1,0 +1,70 @@
+# Cia402System launch tests: axis_2 is there at boot, the tests plug axis_3.
+# One Cia402Driver per node, with the device link policy of each.
+---
+options:
+  dcf_path: '@BUS_CONFIG_PATH@'
+master:
+  node_id: 1
+  driver: "ros2_canopen::MasterDriver"
+  package: "canopen_master_driver"
+  sync_period: 10000
+defaults:
+  dcf: cia402_slave.eds
+  driver: "ros2_canopen::Cia402Driver"
+  package: "canopen_402_driver"
+  period: 10
+  # Link supervision: a device sending no PDO for 0.5 s while its heartbeat
+  # holds is lost, and one that left Operational gets its communication reset.
+  pdo_timeout_ms: 500
+  nmt_recovery: true
+  boot: true
+  mandatory: false
+  require_rearm: true
+  heartbeat_producer: 100
+  heartbeat_consumer: true
+  rpdo:
+    1:
+      enabled: true
+      cob_id: auto
+      mapping:
+        - {index: 0x6040, sub_index: 0}
+        - {index: 0x6060, sub_index: 0}
+    2:
+      enabled: true
+      cob_id: auto
+      mapping:
+        - {index: 0x607A, sub_index: 0}
+        - {index: 0x60FF, sub_index: 0}
+    3:
+      enabled: false
+    4:
+      enabled: false
+  tpdo:
+    1:
+      enabled: true
+      cob_id: auto
+      transmission: 1
+      mapping:
+        - {index: 0x6041, sub_index: 0}
+        - {index: 0x6061, sub_index: 0}
+    2:
+      enabled: true
+      cob_id: auto
+      transmission: 1
+      mapping:
+        - {index: 0x6064, sub_index: 0}
+        - {index: 0x606C, sub_index: 0}
+    3:
+      enabled: false
+    4:
+      enabled: false
+  sdo:
+    - {index: 0x6081, sub_index: 0, value: 1000}
+    - {index: 0x6083, sub_index: 0, value: 2000}
+nodes:
+  axis_2:
+    node_id: 2
+    arm_on_first_boot: true
+  axis_3:
+    node_id: 3
+    arm_on_first_boot: false
