@@ -90,13 +90,16 @@ void LelyDriverBridge::OnState(canopen::NmtState state) noexcept
     std::scoped_lock<std::mutex> lck(link_mtx_);
     demoted_ = false;
     pdos_stale_ = false;
+    link_lost_ = false;
     link_.on_reboot();
   }
   else if (state == canopen::NmtState::PREOP || state == canopen::NmtState::STOP)
   {
     // Only once present: a device is Pre-operational while the master boots it.
+    // Or back from a link loss: a device that lost the master's heartbeat meanwhile
+    // leaves Operational on its own, and nothing but a new boot restarts it.
     std::scoped_lock<std::mutex> lck(link_mtx_);
-    if (link_.present())
+    if (link_.present() || (link_lost_ && !demoted_ && !pdos_stale_))
     {
       demoted_ = true;
       link_.on_heartbeat(true);
@@ -139,6 +142,7 @@ void LelyDriverBridge::OnBoot(canopen::NmtState st, char es, const ::std::string
     {
       demoted_ = false;
       pdos_stale_ = false;
+      link_lost_ = false;
       last_pdo_ = std::chrono::steady_clock::now();
     }
     link_.on_boot(ok);
@@ -180,6 +184,7 @@ void LelyDriverBridge::OnHeartbeat(bool occurred) noexcept
   heartbeat_lost_ = occurred;
   if (occurred)
   {
+    link_lost_ = link_lost_ || link_.present();
     link_.on_heartbeat(true);
   }
   else
@@ -199,6 +204,7 @@ void LelyDriverBridge::OnCanState(io::CanState new_state, io::CanState old_state
   {
     std::cerr << "Node " << (unsigned int)nodeid << ": CAN bus-off, absent and disarmed"
               << std::endl;
+    link_lost_ = link_lost_ || link_.present();
     link_.on_heartbeat(true);
   }
   else

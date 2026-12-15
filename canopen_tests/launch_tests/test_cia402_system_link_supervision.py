@@ -16,7 +16,8 @@
 
 axis_2 is put in NMT Stopped: its heartbeat goes on, its PDOs stop, and the bus
 must drop it within the 0.5 s PDO timeout, then reset its communication to get
-it back, disarmed until re-armed.
+it back, disarmed until re-armed. Last, its link is lost and it comes back in
+Pre-operational, as a drive that lost the master's heartbeat meanwhile does.
 """
 
 import importlib
@@ -24,6 +25,7 @@ from pathlib import Path
 import socket
 import struct
 import sys
+import time
 import unittest
 
 import launch
@@ -37,6 +39,8 @@ bus = importlib.import_module("cia402_system_harness")
 
 CAN = "vcan_c402_safe"
 NMT_STOP = 0x02
+NMT_RESET_COMM = 0x82
+PREOP = 0x7F  # heartbeat state
 
 
 def nmt(command: int, node_id: int) -> None:
@@ -44,6 +48,25 @@ def nmt(command: int, node_id: int) -> None:
     with socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW) as s:
         s.bind((CAN,))
         s.send(struct.pack("=IB3x8s", 0x000, 2, bytes([command, node_id])))
+
+
+def reset_after_preop_heartbeats(node_id: int, timeout: float) -> bool:
+    """Send node_id's heartbeats in Pre-operational; whether the bus resets its communication."""
+    with socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW) as s:
+        s.bind((CAN,))
+        nmt_only = struct.pack("=II", 0x000, socket.CAN_SFF_MASK)
+        s.setsockopt(socket.SOL_CAN_RAW, socket.CAN_RAW_FILTER, nmt_only)
+        s.settimeout(0.1)  # the heartbeat period
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            s.send(struct.pack("=IB3x8s", 0x700 + node_id, 1, bytes([PREOP])))
+            try:
+                frame = s.recv(16)
+            except TimeoutError:
+                continue
+            if frame[8:10] == bytes([NMT_RESET_COMM, node_id]):
+                return True
+    return False
 
 
 @pytest.mark.launch_test
@@ -99,3 +122,15 @@ class TestLinkSupervision(unittest.TestCase):
         assert b.enable("axis_2"), b.state("axis_2")
         b.command_position("axis_2_controller", 0.3)
         assert b.wait_for(lambda: b.at("axis_2", 0.3), 10), b.position("axis_2")
+
+    def test_04_axis_back_in_preop_after_a_link_loss_is_reset(
+        self,
+        axis_slave: "bus.FakeSlave",
+    ) -> None:
+        """Heartbeat lost, then back in Pre-operational with no PDO: communication reset."""
+        b = self.bus
+        axis_slave.unplug()
+        held = b.wait_for(lambda: b.flag("axis_2", "present") is False, 2)
+        assert held, f"axis_2 still present: {b.state('axis_2')}"
+        # The device's part is played here: a slave would send PDOs before it leaves Operational.
+        assert reset_after_preop_heartbeats(2, 2.0), "communication never reset"
