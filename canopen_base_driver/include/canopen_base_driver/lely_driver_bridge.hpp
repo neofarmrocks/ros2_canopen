@@ -439,8 +439,36 @@ protected:
 
   // void OnConfig(::std::function<void(::std::error_code ec)> res) noexcept override;
 
+  /// No callback runs after this: the master forgets the driver, its queued tasks are dropped.
+  void detach() noexcept;
+
 public:
   using FiberDriver::FiberDriver;
+
+  /**
+   * @brief Create a driver that may be released from a task of the event loop
+   *
+   * After every callback lely queues the fiber that ran it on the loop again. A
+   * driver deleted while one of its fibers is queued leaves that fiber behind:
+   * it resumes on freed memory, or aborts in fiber_resume_with() when no other
+   * fiber driver is left. So the last reference only detaches the driver, and a
+   * later task, behind the queued fibers, deletes it. If the loop stops before
+   * that task, the driver is leaked.
+   *
+   * @param [in] exec  Executor of the event loop, also the driver's
+   * @param [in] args  The other constructor arguments
+   */
+  template <class... Args>
+  static std::shared_ptr<LelyDriverBridge> create(lely::ev::Executor exec, Args &&... args)
+  {
+    return std::shared_ptr<LelyDriverBridge>(
+      new LelyDriverBridge(exec, std::forward<Args>(args)...),
+      [exec](LelyDriverBridge * driver) mutable
+      {
+        driver->detach();
+        exec.post([driver]() { delete driver; });
+      });
+  }
 
   /**
    * @brief Construct a new Lely Bridge object

@@ -276,7 +276,7 @@ void NodeCanopenBaseDriver<NODETYPE>::add_to_master()
     [this, prom]()
     {
       std::scoped_lock<std::mutex> lock(this->driver_mutex_);
-      this->lely_driver_ = std::make_shared<ros2_canopen::LelyDriverBridge>(
+      this->lely_driver_ = ros2_canopen::LelyDriverBridge::create(
         *(this->exec_), *(this->master_), this->node_id_, this->node_->get_name(), this->eds_,
         this->bin_, std::chrono::milliseconds(this->sdo_timeout_ms_),
         std::chrono::milliseconds(this->boot_timeout_ms_));
