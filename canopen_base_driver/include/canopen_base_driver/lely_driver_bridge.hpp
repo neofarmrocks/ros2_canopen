@@ -37,6 +37,7 @@
 #include <thread>
 #include <vector>
 
+#include "canopen_base_driver/device_link.hpp"
 #include "canopen_core/exchange.hpp"
 
 using namespace std::chrono_literals;
@@ -295,6 +296,38 @@ protected:
   std::mutex pdo_mtex;
   std::shared_ptr<SafeQueue<COData>> rpdo_queue;
 
+  // Presence and arming (DeviceLink), updated from lely callbacks, read from
+  // other threads.
+  DeviceLink link_{true, false};
+  mutable std::mutex link_mtx_;
+  // Set once the driver's own first boot wait is over: a later failed boot
+  // (hotplug) is retried here, by a node reset.
+  std::atomic<bool> boot_retry_enabled_{false};
+
+  /// Reset the node 1 s after a failed boot, so the master boots it again.
+  void reset_after_failed_boot() noexcept;
+
+  // Loss causes besides a failed boot (lely thread, under link_mtx_): the device
+  // is present again only once none holds, and disarmed until re-armed.
+  bool heartbeat_lost_{false};
+  bool bus_off_{false};
+  bool demoted_{false};     ///< left Operational on its own: lost until it boots again
+  bool pdos_stale_{false};  ///< PDOs stopped while the heartbeat holds: same
+  bool link_lost_{false};   ///< heartbeat or bus lost while present, not booted since
+  std::chrono::steady_clock::time_point last_pdo_;
+  std::chrono::milliseconds pdo_timeout_{0};  ///< 0: PDO freshness not supervised
+  bool nmt_recovery_{false};
+  bool master_stopped_{false};  ///< the last NMT command the master gave itself is Stop
+  int nmt_recoveries_{0};
+  std::chrono::steady_clock::time_point last_nmt_recovery_;
+
+  /// Present again (disarmed unless require_rearm is off) unless a cause still holds.
+  void restore_presence() noexcept;
+  /// Reset the communication of a device that left Operational or stopped its
+  /// PDOs: its boot-up restarts the boot process, which writes the whole
+  /// configuration again. Bounded: a device that keeps falling is left lost.
+  void recover_communication(const char * why) noexcept;
+
   // EMCY synchronisation items
   std::promise<COEmcy> emcy_promise;
   std::atomic<bool> emcy_is_set;
@@ -327,8 +360,12 @@ protected:
   //   on_sync_function_ = std::function<void()>();
   // }
 
+  std::mutex sync_mtx_;  // guards on_sync_function_: set from another thread
+
   void OnSync(uint8_t cnt, const time_point & t) noexcept override
   {
+    supervise_pdos();
+    std::scoped_lock<std::mutex> lck(sync_mtx_);
     if (on_sync_function_ != nullptr)
     {
       try
@@ -350,6 +387,17 @@ protected:
    * @param [in] state    NMT State
    */
   void OnState(canopen::NmtState state) noexcept override;
+
+  /**
+   * @brief OnCommand Callback
+   *
+   * The master changed its own NMT state. While it is stopped (stop_all_nodes
+   * after the loss of a mandatory device), a device that leaves Operational
+   * obeys it: nmt_recovery leaves it stopped.
+   *
+   * @param cs   NMT command of the master
+   */
+  void OnCommand(canopen::NmtCommand cs) noexcept override;
 
   /**
    * @brief OnBoot Callback
@@ -385,10 +433,54 @@ protected:
    */
   void OnEmcy(uint16_t eec, uint8_t er, uint8_t msef[5]) noexcept override;
 
+  /**
+   * @brief OnHeartbeat Callback
+   *
+   * Heartbeat consumer event of the connected device.
+   *
+   * @param occurred  true on a heartbeat timeout, false when it resumes
+   */
+  void OnHeartbeat(bool occurred) noexcept override;
+
+  /// Bus-off: nothing is sent or received, every device is lost at once rather
+  /// than at its heartbeat timeout, and back disarmed once the bus recovers.
+  void OnCanState(io::CanState new_state, io::CanState old_state) noexcept override;
+
+  /// With pdo_timeout set: a present device whose PDOs stopped is lost.
+  void supervise_pdos() noexcept;
+
   // void OnConfig(::std::function<void(::std::error_code ec)> res) noexcept override;
+
+  /// No callback runs after this: the master forgets the driver, its queued tasks are dropped.
+  void detach() noexcept;
 
 public:
   using FiberDriver::FiberDriver;
+
+  /**
+   * @brief Create a driver that may be released from a task of the event loop
+   *
+   * After every callback lely queues the fiber that ran it on the loop again. A
+   * driver deleted while one of its fibers is queued leaves that fiber behind:
+   * it resumes on freed memory, or aborts in fiber_resume_with() when no other
+   * fiber driver is left. So the last reference only detaches the driver, and a
+   * later task, behind the queued fibers, deletes it. If the loop stops before
+   * that task, the driver is leaked.
+   *
+   * @param [in] exec  Executor of the event loop, also the driver's
+   * @param [in] args  The other constructor arguments
+   */
+  template <class... Args>
+  static std::shared_ptr<LelyDriverBridge> create(lely::ev::Executor exec, Args &&... args)
+  {
+    return std::shared_ptr<LelyDriverBridge>(
+      new LelyDriverBridge(exec, std::forward<Args>(args)...),
+      [exec](LelyDriverBridge * driver) mutable
+      {
+        driver->detach();
+        exec.post([driver]() { delete driver; });
+      });
+  }
 
   /**
    * @brief Construct a new Lely Bridge object
@@ -717,12 +809,30 @@ public:
     return true;
   }
 
+  /// Run on_sync_function on the CANopen thread at every SYNC. It must not wait:
+  /// no SDO there, PDO-mapped objects only.
   void set_sync_function(std::function<void()> on_sync_function)
   {
+    std::scoped_lock<std::mutex> lck(sync_mtx_);
     on_sync_function_ = on_sync_function;
   }
 
-  void unset_sync_function() { on_sync_function_ = std::function<void()>(); }
+  void unset_sync_function()
+  {
+    std::scoped_lock<std::mutex> lck(sync_mtx_);
+    on_sync_function_ = std::function<void()>();
+  }
+
+  /// Whether index:subindex is in a PDO: one the device transmits (from_device)
+  /// or one it receives. Such objects are read and written without an SDO.
+  bool is_pdo_mapped(uint16_t index, uint8_t subindex, bool from_device) const
+  {
+    const auto object = pdo_map_->find(index);
+    if (object == pdo_map_->end()) return false;
+    const auto entry = object->second.find(subindex);
+    if (entry == object->second.end()) return false;
+    return from_device ? entry->second.is_tpdo : entry->second.is_rpdo;
+  }
 
   /**
    * @brief Request master to boot device
@@ -741,6 +851,58 @@ public:
    * @return false
    */
   bool is_booted() { return booted.load(); }
+
+  /// Set the arming policy before the first boot (see DeviceLink).
+  void set_link_policy(bool arm_on_first_boot, bool require_rearm)
+  {
+    std::scoped_lock<std::mutex> lck(link_mtx_);
+    link_ = DeviceLink(arm_on_first_boot, require_rearm);
+  }
+
+  /// From now on, a failed boot is retried by a node reset (hotplug).
+  void enable_boot_retry() { boot_retry_enabled_.store(true); }
+
+  /// Link supervision, before the first boot. pdo_timeout: a present device
+  /// sending no PDO for that long is lost (0: off). nmt_recovery: a device that
+  /// left Operational or stopped its PDOs gets its communication reset, unless
+  /// the master is stopped.
+  void set_supervision(std::chrono::milliseconds pdo_timeout, bool nmt_recovery)
+  {
+    std::scoped_lock<std::mutex> lck(link_mtx_);
+    pdo_timeout_ = pdo_timeout;
+    nmt_recovery_ = nmt_recovery;
+  }
+
+  /// A device the master booted before this driver existed never sends this
+  /// driver an OnBoot: count it as booted. CANopen thread, right after creation.
+  void adopt_booted_device()
+  {
+    if (!IsReady()) return;
+    booted.store(true);
+    std::scoped_lock<std::mutex> lck(link_mtx_);
+    link_.on_boot(true);
+  }
+
+  /// Booted, alive and a PDO received in this session.
+  bool is_present() const
+  {
+    std::scoped_lock<std::mutex> lck(link_mtx_);
+    return link_.present();
+  }
+
+  /// The device may receive commands.
+  bool is_armed() const
+  {
+    std::scoped_lock<std::mutex> lck(link_mtx_);
+    return link_.armed();
+  }
+
+  /// Arm the device again after a loss; no effect while it is absent.
+  void rearm()
+  {
+    std::scoped_lock<std::mutex> lck(link_mtx_);
+    link_.on_rearm_request();
+  }
 
   template <typename T>
   void submit_write(COData data)

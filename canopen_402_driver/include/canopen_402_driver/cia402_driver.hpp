@@ -84,6 +84,12 @@ public:
     return node_canopen_402_driver_->set_target(target, channel);
   }
 
+  /// Booted, alive and a PDO received in this session.
+  bool is_present() { return node_canopen_402_driver_->is_present(); }
+  /// The device may receive commands.
+  bool is_armed() { return node_canopen_402_driver_->is_armed(); }
+  /// Arm the device again after a loss; no effect while it is absent.
+  void rearm() { node_canopen_402_driver_->rearm(); }
   bool init_motor(uint8_t channel = 0) { return node_canopen_402_driver_->init_motor(channel); }
 
   bool recover_motor(uint8_t channel = 0)
