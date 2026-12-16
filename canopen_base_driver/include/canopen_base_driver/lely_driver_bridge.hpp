@@ -317,6 +317,7 @@ protected:
   std::chrono::steady_clock::time_point last_pdo_;
   std::chrono::milliseconds pdo_timeout_{0};  ///< 0: PDO freshness not supervised
   bool nmt_recovery_{false};
+  bool master_stopped_{false};  ///< the last NMT command the master gave itself is Stop
   int nmt_recoveries_{0};
   std::chrono::steady_clock::time_point last_nmt_recovery_;
 
@@ -386,6 +387,17 @@ protected:
    * @param [in] state    NMT State
    */
   void OnState(canopen::NmtState state) noexcept override;
+
+  /**
+   * @brief OnCommand Callback
+   *
+   * The master changed its own NMT state. While it is stopped (stop_all_nodes
+   * after the loss of a mandatory device), a device that leaves Operational
+   * obeys it: nmt_recovery leaves it stopped.
+   *
+   * @param cs   NMT command of the master
+   */
+  void OnCommand(canopen::NmtCommand cs) noexcept override;
 
   /**
    * @brief OnBoot Callback
@@ -835,7 +847,8 @@ public:
 
   /// Link supervision, before the first boot. pdo_timeout: a present device
   /// sending no PDO for that long is lost (0: off). nmt_recovery: a device that
-  /// left Operational or stopped its PDOs gets its communication reset.
+  /// left Operational or stopped its PDOs gets its communication reset, unless
+  /// the master is stopped.
   void set_supervision(std::chrono::milliseconds pdo_timeout, bool nmt_recovery)
   {
     std::scoped_lock<std::mutex> lck(link_mtx_);
