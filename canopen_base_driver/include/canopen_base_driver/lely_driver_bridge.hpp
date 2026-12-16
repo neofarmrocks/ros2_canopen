@@ -327,6 +327,10 @@ protected:
   /// PDOs: its boot-up restarts the boot process, which writes the whole
   /// configuration again. Bounded: a device that keeps falling is left lost.
   void recover_communication(const char * why) noexcept;
+  static constexpr int kNmtRecoveries = 3;  ///< per 10 min
+  /// Send that reset again when no boot-up followed it: it is lost when the link
+  /// is down, if the PDOs were missed before the heartbeat.
+  void retry_lost_recovery() noexcept;
 
   // EMCY synchronisation items
   std::promise<COEmcy> emcy_promise;

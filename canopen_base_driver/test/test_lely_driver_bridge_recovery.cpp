@@ -33,11 +33,14 @@ struct TestBridge : ros2_canopen::LelyDriverBridge
   using ros2_canopen::LelyDriverBridge::OnCommand;
   using ros2_canopen::LelyDriverBridge::OnRpdoWrite;
   using ros2_canopen::LelyDriverBridge::OnState;
+  using ros2_canopen::LelyDriverBridge::OnSync;
 };
 
 // How many times the driver of node 2 resets its communication when the node reports Stopped,
-// after the master gave itself this command.
-int resets_of_a_stopped_node(NmtCommand master_command)
+// after the master gave itself this command. The node sends no boot-up. Seen for that long, with
+// the supervision that runs at every SYNC.
+int resets_of_a_stopped_node(
+  NmtCommand master_command, std::chrono::milliseconds duration = std::chrono::milliseconds(200))
 {
   lely::io::IoGuard io_guard;
   lely::io::Context ctx;
@@ -63,7 +66,12 @@ int resets_of_a_stopped_node(NmtCommand master_command)
       driver.OnCommand(master_command);
       driver.OnState(NmtState::STOP);
     });
-  loop.run_for(std::chrono::milliseconds(200));
+  for (const auto end = std::chrono::steady_clock::now() + duration;
+       std::chrono::steady_clock::now() < end;)
+  {
+    driver.GetExecutor().post([&]() { driver.OnSync(0, {}); });
+    loop.run_for(std::chrono::milliseconds(20));
+  }
 
   int resets = 0;
   can_msg frame = CAN_MSG_INIT;
@@ -84,4 +92,10 @@ TEST(LelyDriverBridgeRecovery, ResetsANodeThatLeftOperational)
 TEST(LelyDriverBridgeRecovery, LeavesANodeTheMasterStopped)
 {
   EXPECT_EQ(resets_of_a_stopped_node(NmtCommand::STOP), 0);
+}
+
+TEST(LelyDriverBridgeRecovery, SendsALostResetAgainThreeTimesInAll)
+{
+  EXPECT_EQ(resets_of_a_stopped_node(NmtCommand::START, std::chrono::milliseconds(2500)), 2);
+  EXPECT_EQ(resets_of_a_stopped_node(NmtCommand::START, std::chrono::milliseconds(7000)), 3);
 }

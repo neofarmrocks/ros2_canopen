@@ -228,11 +228,23 @@ void LelyDriverBridge::OnCanState(io::CanState new_state, io::CanState old_state
 void LelyDriverBridge::supervise_pdos() noexcept
 {
   std::scoped_lock<std::mutex> lck(link_mtx_);
+  retry_lost_recovery();
   if (pdo_timeout_.count() <= 0 || pdos_stale_ || !link_.present()) return;
   if (std::chrono::steady_clock::now() - last_pdo_ <= pdo_timeout_) return;
   pdos_stale_ = true;
   link_.on_heartbeat(true);
   recover_communication("stopped its PDOs while its heartbeat holds");
+}
+
+void LelyDriverBridge::retry_lost_recovery() noexcept
+{
+  constexpr std::chrono::seconds kBootUpTimeout{2};
+  // The boot-up clears both: while one holds, the device did not reset.
+  if (!demoted_ && !pdos_stale_) return;
+  if (heartbeat_lost_ || bus_off_ || !nmt_recovery_ || master_stopped_) return;
+  if (nmt_recoveries_ == 0 || nmt_recoveries_ >= kNmtRecoveries) return;
+  if (std::chrono::steady_clock::now() - last_nmt_recovery_ <= kBootUpTimeout) return;
+  recover_communication("did not answer its communication reset");
 }
 
 void LelyDriverBridge::restore_presence() noexcept
@@ -245,7 +257,6 @@ void LelyDriverBridge::restore_presence() noexcept
 
 void LelyDriverBridge::recover_communication(const char * why) noexcept
 {
-  constexpr int kNmtRecoveries = 3;
   constexpr std::chrono::minutes kNmtRecoveryRefill{10};
   std::cerr << "Node " << (unsigned int)nodeid << " " << why << ": absent and disarmed"
             << std::endl;
