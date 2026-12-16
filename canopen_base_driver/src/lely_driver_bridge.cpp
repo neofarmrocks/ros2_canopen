@@ -136,6 +136,13 @@ void LelyDriverBridge::OnState(canopen::NmtState state) noexcept
   }
 }
 
+void LelyDriverBridge::OnCommand(canopen::NmtCommand cs) noexcept
+{
+  FiberDriver::OnCommand(cs);
+  std::scoped_lock<std::mutex> lck(link_mtx_);
+  master_stopped_ = cs == canopen::NmtCommand::STOP;
+}
+
 void LelyDriverBridge::OnBoot(canopen::NmtState st, char es, const ::std::string & what) noexcept
 {
   FiberDriver::OnBoot(st, es, what);
@@ -244,7 +251,7 @@ void LelyDriverBridge::recover_communication(const char * why) noexcept
   constexpr std::chrono::minutes kNmtRecoveryRefill{10};
   std::cerr << "Node " << (unsigned int)nodeid << " " << why << ": absent and disarmed"
             << std::endl;
-  if (!nmt_recovery_) return;
+  if (!nmt_recovery_ || master_stopped_) return;
   const auto now = std::chrono::steady_clock::now();
   if (now - last_nmt_recovery_ > kNmtRecoveryRefill) nmt_recoveries_ = 0;
   last_nmt_recovery_ = now;
