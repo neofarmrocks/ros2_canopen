@@ -25,6 +25,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <vector>
 #include "canopen_core/exchange.hpp"
 
 using namespace std::literals::chrono_literals;
@@ -49,6 +50,19 @@ class LelyMasterBridge : public lely::canopen::AsyncMaster
   bool running;                      ///< Bool to indicate whether an sdo call is running
   std::condition_variable sdo_cond;  ///< Condition variable to sync service calls (one at a time)
   uint8_t node_id;                   ///< Node id of the master
+  std::vector<uint8_t> mandatory_;   ///< Nodes whose mandatory bit (1F81 bit 3) is masked
+
+  /**
+   * @brief Boot mandatory slaves on their boot-up message, like the others
+   *
+   * lely starts to boot a mandatory slave right after the NMT reset, while the
+   * slave restarts: a device that answers the first SDO, then restarts, fails
+   * its boot. The mandatory bit is masked from the reset of the master's
+   * dictionary to its start, which spans lely's decision, then restored: the
+   * error handling of 1F80 (stop or reset all nodes) reads it later. Waiting
+   * for a mandatory device is its driver's job.
+   */
+  void OnCommand(lely::canopen::NmtCommand cs) noexcept override;
 
 public:
   /**
@@ -67,6 +81,15 @@ public:
   : lely::canopen::AsyncMaster(exec, timer, chan, dcf_txt, dcf_bin, id), node_id(id)
   {
   }
+
+  /**
+   * @brief Ends the boot and configuration processes before lely frees them
+   *
+   * lely aborts the SDO request such a process waits for while it frees the
+   * process, and that abort frees the process a second time. The event loop
+   * must be stopped.
+   */
+  ~LelyMasterBridge() override;
 
   /**
    * @brief Asynchronous call for writing to an SDO
