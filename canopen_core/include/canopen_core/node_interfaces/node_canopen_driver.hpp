@@ -187,7 +187,7 @@ public:
     {
       throw DriverException("Configure: driver is already activated");
     }
-    int non_transmit_timeout;
+    int non_transmit_timeout = 0;
     std::string config;
     node_->get_parameter("container_name", container_name_);
     node_->get_parameter("non_transmit_timeout", non_transmit_timeout);
