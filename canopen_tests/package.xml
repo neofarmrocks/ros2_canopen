@@ -27,6 +27,18 @@
   <exec_depend>canopen_ros2_controllers</exec_depend>
 
   <test_depend>ament_lint_auto</test_depend>
+  <test_depend>ament_index_python</test_depend>
+  <test_depend>canopen_master_driver</test_depend>
+  <test_depend>canopen_ros2_control</test_depend>
+  <test_depend>controller_manager_msgs</test_depend>
+  <test_depend>control_msgs</test_depend>
+  <test_depend>launch_ros</test_depend>
+  <test_depend>launch_testing_ament_cmake</test_depend>
+  <test_depend>python3-yaml</test_depend>
+  <test_depend>rclpy</test_depend>
+  <test_depend>sensor_msgs</test_depend>
+  <test_depend>std_msgs</test_depend>
+  <test_depend>std_srvs</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>
