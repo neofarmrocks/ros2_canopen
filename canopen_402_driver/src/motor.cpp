@@ -372,8 +372,26 @@ void Motor402::handleDiag()
   }
 }
 
+void Motor402::resetTargets()
+{
+  // The master's PDO image still holds the targets of the device's last session:
+  // a drive that rebooted would get them, and act on them, once enabled. It
+  // starts from where it stands instead.
+  const auto mapped = [this](uint16_t index)
+  { return driver->is_pdo_mapped(get_channel_index(index), 0, false); };
+  if (mapped(0x607A) && driver->is_pdo_mapped(get_channel_index(0x6064), 0, true))
+  {
+    driver->universal_set_value<int32_t>(
+      get_channel_index(0x607A), 0,
+      driver->universal_get_value<int32_t>(get_channel_index(0x6064), 0));
+  }
+  if (mapped(0x60FF)) driver->universal_set_value<int32_t>(get_channel_index(0x60FF), 0, 0);
+  if (mapped(0x6071)) driver->universal_set_value<int16_t>(get_channel_index(0x6071), 0, 0);
+}
+
 bool Motor402::handleInit()
 {
+  resetTargets();
   for (std::unordered_map<uint16_t, AllocFuncType>::iterator it = mode_allocators_.begin();
        it != mode_allocators_.end(); ++it)
   {
