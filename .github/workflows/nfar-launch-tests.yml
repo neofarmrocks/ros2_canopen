@@ -1,0 +1,89 @@
+# Neofarm fork only (nfar/recipe: never proposed upstream). The canopen_tests
+# launch tests need a vcan interface, which upstream's industrial_ci jobs do not
+# have: this job loads the module on the runner and runs the Cia402System launch
+# tests in a ROS container with CAP_NET_ADMIN. It gates nfar/integration.
+# Once they pass on nfar/integration, the packages neofarm_ros builds on are
+# published compiled (nfar.Dockerfile).
+name: nfar launch tests
+
+on:
+  push:
+    branches: [nfar/integration]
+  pull_request:
+    branches: [nfar/integration]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  launch-tests:
+    # Not ubuntu-latest: its 26.04 Azure kernel has no linux-modules-extra
+    # package, so no vcan module.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Load the vcan module
+        run: |
+          sudo modprobe vcan 2>/dev/null || {
+            sudo apt-get update -q
+            sudo apt-get install -qy "linux-modules-extra-$(uname -r)"
+            sudo modprobe vcan
+          }
+
+      - name: Build and run the launch tests
+        run: |
+          docker run --rm --cap-add NET_ADMIN -v "${GITHUB_WORKSPACE}:/src:ro" -w /ws \
+            ros:kilted-ros-base bash -c '
+              set -eo pipefail
+              source /opt/ros/kilted/setup.bash
+              apt-get update -q
+              apt-get install -qy iproute2
+              # Kilted is end of life: rosdep drops its keys without this flag.
+              rosdep update -q --include-eol-distros
+              rosdep install -qy --from-paths /src --ignore-src \
+                --skip-keys "lely_core_libraries canopen_utils"
+              apt-get install -qy ros-kilted-lely-core-libraries
+              # lely from apt; canopen_utils and the metapackage are not tested here.
+              colcon build --base-paths /src \
+                --packages-ignore lely_core_libraries canopen_utils canopen \
+                --packages-up-to canopen_tests \
+                --cmake-args -DBUILD_TESTING=ON -DCANOPEN_ENABLED=ON
+              source install/setup.bash
+              colcon test --base-paths /src --packages-select canopen_tests \
+                --ctest-args -R test_cia402_system
+              colcon test-result --verbose'
+
+  image:
+    # Compiled after the tests, published on a push only.
+    needs: launch-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: docker/login-action@v4
+        if: github.event_name == 'push'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: nfar.Dockerfile
+          pull: true
+          push: ${{ github.event_name == 'push' }}
+          provenance: false
+          tags: ghcr.io/neofarmrocks/ros2_canopen:nfar-integration
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
