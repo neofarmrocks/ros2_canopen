@@ -8,6 +8,7 @@ nfar/bridge-u64  # universal_get_value reads UNSIGNED64
 nfar/drain-poll-queues  # poll_timer_callback() empties its queues: more than 10 PDO objects per SYNC
 nfar/control-loop-safety
 nfar/test-teardown  # tests destroy their nodes before rclcpp::shutdown() (rmw_zenoh leak)
+nfar/init-transmit-timeout  # -Wmaybe-uninitialized in a header, an error for neofarm_ros
 
 # No longer merged: nfar/synced-cia402, nfar/homing, nfar/sto-torque-modes,
 # nfar/io-channels, nfar/motor-group, nfar/fault-code-by-sdo. These drive
