@@ -196,7 +196,7 @@ public:
   {
     try
     {
-      this->timeout_ = this->config_["boot_timeout"].as<int>();
+      this->timeout_ = this->config_["boot_timeout"].template as<int>();
     }
     catch (...)
     {
@@ -211,7 +211,7 @@ public:
     // host it needs a real-time priority to keep the SYNC period.
     if (this->config_["rt_priority"])
     {
-      const int priority = this->config_["rt_priority"].as<int>();
+      const int priority = this->config_["rt_priority"].template as<int>();
       if (priority < 0 || priority > 99)
       {
         throw MasterException("Configure: rt_priority must be 0 (off) to 99");
